@@ -147,3 +147,22 @@ test("check: each site is signed_in, signed_out or unknown (when it couldn't be 
   const logged = (await rooms.events("work")).find((e) => e.event === "check");
   assert.deepEqual(logged.sites, { "https://app.a.test": "signed_in", "https://www.figma.com": "signed_out", "https://down.test": "unknown" });
 });
+
+// A page anyone can open (Figma's home) looks the same signed in or out, so check can't tell.
+test("site add warns when the page opens without a sign-in, and names what to add instead", async () => {
+  const rooms = createRooms({
+    home: tmpHome(), runtime: fakeRuntime(), sleep: async () => {},
+    fetch: async (url, opts) => {
+      assert.equal(opts?.redirect, "manual");
+      assert.ok(!opts?.headers?.cookie, "no cookies");
+      return new URL(url).pathname === "/" ? { status: 200 } : { status: 302, headers: new Headers({ location: "https://www.figma.com/login" }) };
+    },
+  });
+  await rooms.init("work");
+  const pub = (await rooms.siteAdd("work", "https://www.figma.com")).find((s) => s.origin === "https://www.figma.com");
+  assert.match(pub.warning, /opens without a sign-in/);
+  assert.match(pub.warning, /rooms site add work https:\/\/www\.figma\.com\/<a page only signed-in people see>/);
+  const gated = (await rooms.siteAdd("work", "https://www.figma.com/files")).find((s) => s.origin === "https://www.figma.com");
+  assert.equal(gated.warning, undefined);
+  assert.equal((await rooms.sites("work"))[0].warning, undefined, "the warning isn't stored");
+});

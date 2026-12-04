@@ -17,8 +17,8 @@ It installs Apple's `container` with Homebrew if it's missing, and builds the ro
 ```bash
 rooms init work                              # create the room
 rooms up work                                # start it
-rooms site add work https://github.com       # a site to stay signed in to
-rooms signin work https://github.com         # watch, take over, sign in once (Ctrl-C to close)
+rooms site add work https://github.com/settings  # a page only signed-in people see
+rooms signin work https://github.com/login       # sign in once; it closes when you're in
 rooms check work                             # which sites are still signed in, and until when
 rooms status                                 # every room, and since when the up ones started
 rooms down work                              # stop it

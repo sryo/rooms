@@ -1031,7 +1031,12 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
   tty = process.stdout.isTTY,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   viewer = async (name, opts) => (await import("./view.mjs")).startViewer({ wsUrl: await browserWsUrl(rooms.endpoint(name)), connect: (u) => connectCdp(u), size: (await rooms.status(name)).size, ...opts }),
-  untilClosed = () => new Promise((r) => { process.once("SIGINT", r); process.once("SIGTERM", r); }),
+  // SIGHUP too: a terminal that closes ends the viewer cleanly instead of killing it mid-handoff.
+  untilClosed = () => new Promise((r) => {
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+    const on = () => { for (const s of signals) process.off(s, on); r(); };
+    for (const s of signals) process.on(s, on);
+  }),
 } = {}) {
   const json = argv.includes("--json") || !tty;
   argv = argv.filter((a) => a !== "--json");
@@ -1048,9 +1053,9 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     for (const c of d.checks ?? []) out(`  ${c.status === "pass" ? "pass" : c.status.toUpperCase()}  ${c.id}${c.detail ? `  (${c.detail})` : ""}${c.remedy ? `  -> ${c.remedy}` : ""}`);
   };
   const print = (x) => { if (json) out(JSON.stringify(x)); else for (const r of Array.isArray(x) ? x : [x]) out(line(r)); };
-  // Watch and drive the room in the default browser until Ctrl-C; with a URL, a sign-in sheet for it.
-  // The user holds the shown tab meanwhile (agents get tab_held), and the event log brackets it
-  // with handoff.started and handoff.ended, which comes once the site is signed in, or on close.
+  // Watch and drive the room in the default browser until Ctrl-C; with a URL, a sign-in sheet for it,
+  // which returns by itself once the site is signed in. The user holds the shown tab meanwhile
+  // (agents get tab_held), and the event log brackets it with handoff.started and handoff.ended.
   async function view(name, signin, noOpen) {
     const st = await rooms.status(name);
     if (st.state !== "up") throw new RoomsError("room_down", `room '${name}' is ${st.state}; ${remedies.up(name)}`);
