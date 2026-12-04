@@ -152,3 +152,32 @@ test("a missing Keychain item says it's missing, not that the request was denied
   assert.match(says, /X Safe Storage/);
   assert.equal(code(51)[0], "keychain_denied");
 });
+
+test("signin --from room:<name> copies a site's session from another room, even one that's up, without the Keychain", async () => {
+  const s = setup();
+  const rooms = createRooms({ home: s.home, runtime: s.runtime, fetch: fakeFetch(), sleep: async () => {}, keychain: () => { throw new Error("the Keychain was asked"); } });
+  await room({ ...s, rooms });
+  await rooms.init("signed");
+  const d = join(s.home, "profiles", "signed", "Default", "Network");
+  mkdirSync(d, { recursive: true });
+  cookiesDb(join(d, "Cookies"), [[".b.test", "session", "from-room"], [".other.test", "x", "stays"]], ROOM_KEY);
+  await rooms.up("signed");
+  const r = await rooms.copyCookies("work", { from: "room:signed", sites: ["b.test"] });
+  assert.equal(r.copied, 1);
+  assert.deepEqual(read(join(s.home, "profiles", "work", "Default", "Cookies"), ROOM_KEY), [
+    [".b.test", "session", "from-room"],
+    [".room-own.test", "x", "kept"],
+  ]);
+  assert.equal(await code(rooms.copyCookies("work", { from: "room:work", sites: ["b.test"] })), "same_room");
+  assert.equal(await code(rooms.copyCookies("work", { from: "room:nope", sites: ["b.test"] })), "room_unknown");
+});
+
+test("a source room's Cookies that is a link is never read through", async () => {
+  const s = setup();
+  await room(s);
+  await s.rooms.init("signed");
+  const d = join(s.home, "profiles", "signed", "Default", "Network");
+  mkdirSync(d, { recursive: true });
+  symlinkSync(join(s.srcProfile, "Network", "Cookies"), join(d, "Cookies"));
+  assert.equal(await code(s.rooms.copyCookies("work", { from: "room:signed", sites: ["b.test"] })), "profile_link");
+});

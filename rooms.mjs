@@ -951,7 +951,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     },
 
     async copyCookies(name, { from, sites } = {}) {
-      const { siteNames, cookieFile, copyCookies } = await import("./cookies.mjs");
+      const { siteNames, cookieFile, copyCookies, ROOM_KEY } = await import("./cookies.mjs");
       let selected;
       try { selected = siteNames(sites); }
       catch (e) { const [code, message] = String(e.message).split(": "); fail(code, message); }
@@ -964,15 +964,25 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         catch (e) { if (e instanceof RoomsError) throw e; }
       }
       if (!cookieFile(roomProfile)) fail("room_never_started", `room '${name}' has no Cookies database; start and stop it once`);
+      // room:<name>: another room, which may be up (its database is read through a snapshot). Its
+      // cookies use the room Chromium's fixed key, so no Keychain; its guest could have made links.
+      const sourceRoom = typeof from === "string" && from.startsWith("room:") ? from.slice(5) : null;
+      if (sourceRoom === name) fail("same_room", `room '${name}' can't copy from itself; name another room`);
       const alias = SOURCE_PROFILES[from];
-      const sourceProfile = alias ? join(homedir(), "Library", "Application Support", alias[0], alias[1], "Default") : from;
-      if (typeof sourceProfile !== "string" || !isAbsolute(sourceProfile)) fail("bad_source", "--from must be canary, chrome, or an absolute profile path");
-      if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}`);
-      const secret = keychain(alias?.[2] ?? "Chrome Safe Storage", alias?.[3] ?? "Chrome");
-      if (typeof secret !== "string" || !secret) fail("keychain_denied", "the Chrome Safe Storage secret was not available");
+      const sourceProfile = sourceRoom ? join(get(sourceRoom).profile, "Default") : alias ? join(homedir(), "Library", "Application Support", alias[0], alias[1], "Default") : from;
+      if (typeof sourceProfile !== "string" || !isAbsolute(sourceProfile)) fail("bad_source", "--from must be canary, chrome, room:<name>, or an absolute profile path");
+      if (sourceRoom) {
+        for (const p of [sourceProfile, join(sourceProfile, "Network"), join(sourceProfile, "Network", "Cookies"), join(sourceProfile, "Cookies")]) {
+          try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't read through it. Remove it and start and stop room '${sourceRoom}' once`); }
+          catch (e) { if (e instanceof RoomsError) throw e; }
+        }
+      }
+      if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}${sourceRoom ? `; start and stop room '${sourceRoom}' once` : ""}`);
+      const secret = sourceRoom ? null : keychain(alias?.[2] ?? "Chrome Safe Storage", alias?.[3] ?? "Chrome");
+      if (!sourceRoom && (typeof secret !== "string" || !secret)) fail("keychain_denied", "the Chrome Safe Storage secret was not available");
       try {
-        const r = await copyCookies({ sourceProfile, roomProfile, sites: selected, password: secret });
-        logEvent(name, "signin.import", { from: alias ? from : "profile", sites: selected, copied: r.copied });
+        const r = await copyCookies({ sourceProfile, roomProfile, sites: selected, ...(sourceRoom ? { sourceKey: ROOM_KEY } : { password: secret }) });
+        logEvent(name, "signin.import", { from: sourceRoom ? `room:${sourceRoom}` : alias ? from : "profile", sites: selected, copied: r.copied });
         return r;
       }
       catch (e) {
@@ -1014,7 +1024,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
 const USAGE = `usage: rooms init <name> | up <name> | down <name>
        rooms status [<name>] [--deep]        every room, or one (exit 3 unless up); --deep checks why
        rooms signin <name> <url>             watch and drive the room, with a sign-in sheet for the site
-       rooms signin <name> --from chrome|canary|<profile-path> <site>...   copy those sites' sessions
+       rooms signin <name> --from chrome|canary|room:<name>|<profile-path> <site>...   copy those sites' sessions
        rooms view <name> [--no-open]         watch and drive the room
        rooms site add <name> <https-url> [--signed-out <regex>] | site list <name>
        rooms check <name>                    which sites are still signed in (exit 1 if any isn't)

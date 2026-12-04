@@ -67,7 +67,8 @@ const matches = (host, sites) => sites.some((site) => {
 const version = (db) => Number(db.prepare("SELECT value FROM meta WHERE key = 'version'").get()?.value);
 const columns = (db) => db.prepare("PRAGMA table_info(cookies)").all().map((r) => r.name);
 
-export async function copyCookies({ sourceProfile, roomProfile, sites, password }) {
+// password: the Mac Chrome key from the Keychain; sourceKey: a key already derived, as for a room.
+export async function copyCookies({ sourceProfile, roomProfile, sites, password, sourceKey: key = null }) {
   const selected = siteNames(sites);
   const sourcePath = cookieFile(sourceProfile);
   const roomPath = cookieFile(roomProfile);
@@ -95,7 +96,7 @@ export async function copyCookies({ sourceProfile, roomProfile, sites, password 
       .filter((r) => matches(r.host_key, selected));
     // Decrypt and transform before opening a write transaction. A bad key or a new encryption
     // version must leave every existing room cookie intact.
-    const sourceKey = chromeKey(password, 1003);
+    const sourceKey = key ?? chromeKey(password, 1003);
     const converted = rows.map((r) => {
       const value = r.encrypted_value?.length
         ? decryptCookie(r.encrypted_value, sourceKey, r.host_key, sourceVersion)

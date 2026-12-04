@@ -18,6 +18,8 @@ rooms signin work --from chrome github.com linear.app
 
 That copies those sites' cookies (only cookies: passwords and other site data stay in Chrome), starts the room, checks its sites and names any that still need `rooms signin work <url>`. `--from` also takes `canary` or an absolute Chrome profile path. macOS asks to let rooms read Chrome's key; allow it.
 
+Signed in to a site in one room? Copy it to another with `rooms signin other --from room:work figma.com`. The room you copy from can stay up, and no Keychain prompt appears.
+
 ## Settings
 
 Set a room up while it's down, and before signing in, since a new user agent can sign sites out:
