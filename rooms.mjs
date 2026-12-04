@@ -7,7 +7,7 @@
 
 import { randomBytes, createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, rmSync, readdirSync, openSync, readSync, fstatSync, closeSync, constants as fsc } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { homedir, tmpdir, totalmem } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1044,6 +1044,7 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     const on = () => { for (const s of signals) process.off(s, on); r(); };
     for (const s of signals) process.on(s, on);
   }),
+  detach = null, // the CLI passes detachViewer, so a terminal is never held by a viewer
 } = {}) {
   const json = argv.includes("--json") || !tty;
   argv = argv.filter((a) => a !== "--json");
@@ -1066,23 +1067,29 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
   async function view(name, signin, noOpen) {
     const st = await rooms.status(name);
     if (st.state !== "up") throw new RoomsError("room_down", `room '${name}' is ${st.state}; ${remedies.up(name)}`);
+    if (detach && !argv.includes("--foreground")) {
+      out(await detach([...argv, "--foreground"]));
+      if (!json) out(signin ? "The sign-in page runs in the background: it closes by itself once you're signed in, or a minute after you close it." : "The viewer runs in the background: it closes a minute after you close its page.");
+      return 0;
+    }
     const origin = signin ? new URL(signin).origin : undefined;
     const site = signin ? (await rooms.sites(name)).find((s) => s.origin === origin) : undefined;
-    let tab, release, ended = false, signedIn;
+    let tab, release, ended = false, signedIn, abandoned;
     const done = new Promise((r) => { signedIn = r; });
+    const left = new Promise((r) => { abandoned = r; });
     const end = async (reason) => {
       if (ended) return;
       ended = true;
       await release?.();
       await rooms.logEvent(name, "handoff.ended", { tab, reason, ...(origin && { origin }) });
     };
-    const v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: async () => { await end("signed_in"); signedIn(); }, log: (m) => console.error(m) });
+    const v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: async () => { await end("signed_in"); signedIn(); }, onAbandoned: async () => { await end("abandoned"); abandoned(); }, log: (m) => console.error(m) });
     tab = `room:${name}:${v.targetId}`;
     release = await rooms.holdTab(name, v.targetId);
     await rooms.logEvent(name, "handoff.started", { tab, reason: signin ? "signin" : "view", ...(origin && { origin }) });
     out(v.url);
     if (!noOpen) spawnSync("open", [v.url]);
-    try { if (await Promise.race([untilClosed(), done.then(() => "signed_in")]) === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`); }
+    try { if (await Promise.race([untilClosed(), left, done.then(() => "signed_in")]) === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`); }
     finally { await end("closed"); await v.close(); }
     return 0;
   }
@@ -1237,5 +1244,29 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
   }
 }
 
+// A viewer in its own session, so it outlives the terminal that asked for it and leaves that terminal
+// free: it runs `rooms <argv>` in the foreground, and its first stdout line is the viewer's URL.
+export function detachViewer(argv, { script = fileURLToPath(import.meta.url), timeoutMs = 30000 } = {}) {
+  const log = join(tmpdir(), `rooms-viewer-${process.getuid?.() ?? "user"}.log`);
+  const fd = openSync(log, "a", 0o600);
+  const child = spawn(process.execPath, [script, ...argv], { detached: true, stdio: ["ignore", "pipe", fd] });
+  closeSync(fd);
+  return new Promise((resolve, reject) => {
+    let buf = "", settled = false;
+    const finish = (err, url) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); child.stdout.destroy(); child.unref();
+      err ? reject(err) : resolve(url);
+    };
+    const timer = setTimeout(() => finish(new RoomsError("viewer_failed", `the viewer didn't start in ${timeoutMs / 1000} s; see ${log}`)), timeoutMs);
+    child.stdout.on("data", (d) => { buf += d; const m = /^(http:\/\/\S+)$/m.exec(buf); if (m) finish(null, m[1]); });
+    child.on("exit", (code) => {
+      let why = buf.trim();
+      try { why = JSON.parse(why).error ?? why; } catch {}
+      finish(new RoomsError("viewer_failed", `the viewer stopped (exit ${code})${why ? `: ${why}` : ""}; see ${log}`));
+    });
+  });
+}
+
 // npm link runs this through a symlink, so the two paths match only once resolved.
-if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) main(process.argv.slice(2)).then((c) => process.exit(c));
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) main(process.argv.slice(2), undefined, undefined, { detach: detachViewer }).then((c) => process.exit(c));

@@ -162,3 +162,33 @@ test("a viewer whose terminal closes (SIGHUP) ends the handoff and gives the tab
   assert.deepEqual(["handoff.ended", "closed"], (({ event, reason }) => [event, reason])((await rooms.events("work")).at(-1)));
   assert.equal(process.listenerCount("SIGINT"), 0, "no listener left behind");
 });
+
+test("from a terminal, signin and view hand the viewer to a background process and return at once with its URL", async () => {
+  const { rooms } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  const lines = [], calls = [];
+  const detach = async (argv) => { calls.push(argv); return "http://127.0.0.1:5/v/t/"; };
+  assert.equal(await main(["signin", "work", "https://app.a.test/login", "--no-open"], rooms, (l) => lines.push(l), { tty: true, detach }), 0);
+  assert.deepEqual(calls[0], ["signin", "work", "https://app.a.test/login", "--no-open", "--foreground"]);
+  assert.match(lines.join("\n"), /http:\/\/127\.0\.0\.1:5\/v\/t\//);
+  assert.match(lines.join("\n"), /closes by itself once you're signed in/);
+  assert.equal(await main(["view", "work"], rooms, () => {}, { tty: true, detach }), 0);
+  assert.deepEqual(calls[1], ["view", "work", "--foreground"]);
+  assert.equal(await main(["view", "gone"], rooms, () => {}, { tty: true, detach }), 1, "a room that isn't up fails before anything starts");
+  assert.equal(calls.length, 2);
+});
+
+test("a viewer whose page nobody has open ends by itself and gives the tab back", async () => {
+  const { home, rooms } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  let abandoned;
+  const viewer = async (name, opts) => { abandoned = opts.onAbandoned; return { url: "u", targetId: "T3", close: () => {} }; };
+  const running = main(["view", "work", "--no-open"], rooms, () => {}, { tty: false, viewer, untilClosed: () => new Promise(() => {}) });
+  while (!abandoned) await new Promise((r) => setTimeout(r, 5));
+  abandoned();
+  assert.equal(await running, 0);
+  assert.equal(viewing(home, "T3"), null);
+  assert.equal((await rooms.events("work")).at(-1).reason, "abandoned");
+});

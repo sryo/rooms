@@ -278,3 +278,36 @@ test("a sign-in sheet the site redirects past its sign-in page (already signed i
     assert.equal(signedIn, 1);
   } finally { await v.close(); }
 });
+
+test("a viewer with no page open for a while says it was abandoned, once", async () => {
+  const chrome = new FakeChrome();
+  chrome.targets.set("T0", { url: "https://app.a.test/" });
+  let abandoned = 0;
+  const v = await startViewer({
+    wsUrl: "ws://room/devtools/browser/x",
+    connect: (u) => connectCdp(u, { WebSocket: chrome.WebSocket, timeoutMs: 500 }),
+    onAbandoned: () => { abandoned++; }, abandonMs: 40, pollMs: 10,
+  });
+  try {
+    const res = await fetch(v.url + "frames");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(abandoned, 0, "a page is open");
+    await res.body.cancel();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(abandoned, 1);
+  } finally { await v.close(); }
+});
+
+test("the viewer's bar says in words which page the tab shows, never 'null', and what to do", async () => {
+  const s = await setup({ signin: "https://app.a.test/login" });
+  try {
+    s.chrome.targets.get(s.v.targetId).url = "about:blank";
+    const html = await (await fetch(s.v.url)).text();
+    assert.doesNotMatch(html, />null</);
+    assert.match(html, /Loading/);
+    assert.match(html, /Sign in to app\.a\.test/);
+    assert.match(html, /aria-live/);
+    s.chrome.targets.get(s.v.targetId).url = "https://app.a.test/login?next=%2F";
+    assert.deepEqual(await (await fetch(s.v.url + "origin")).json(), { origin: "https://app.a.test", page: "app.a.test/login" });
+  } finally { s.close(); }
+});

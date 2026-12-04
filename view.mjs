@@ -10,7 +10,7 @@ const MAX_BODY = 8192;
 
 // With `signin`, onSignedIn is called once the tab is on that site past its sign-in page: same
 // origin, no `signedOut` path, no visible password field (the rule `rooms check` uses).
-export async function startViewer({ wsUrl, connect, signin = null, signedOut = null, onSignedIn = null, pollMs = 2000, log = () => {}, port = 0, size = "1440x900" }) {
+export async function startViewer({ wsUrl, connect, signin = null, signedOut = null, onSignedIn = null, onAbandoned = null, abandonMs = 60000, pollMs = 2000, log = () => {}, port = 0, size = "1440x900" }) {
   const cdp = await connect(wsUrl);
   const viewToken = randomBytes(16).toString("hex");
   const expected = signin ? new URL(signin).origin : null;
@@ -23,6 +23,13 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
 
   const clients = new Set();
+  // With no viewer page open for abandonMs (the user closed it, or never opened it), the viewer ends.
+  let emptySince = Date.now();
+  const abandonCheck = onAbandoned && setInterval(() => {
+    if (emptySince === null || Date.now() - emptySince < abandonMs) return;
+    clearInterval(abandonCheck);
+    onAbandoned();
+  }, Math.min(5000, Math.max(5, abandonMs / 4)));
   let last = null;
   cdp.on("Page.screencastFrame", (p, sid) => {
     if (sid !== sessionId) return;
@@ -52,6 +59,11 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
     }, pollMs);
   }
   const origin = async () => (await cdp.send("Runtime.evaluate", { expression: "location.origin", returnByValue: true }, sessionId)).result.value;
+  // The page as people read it, host and path; "" while the tab is blank or loading.
+  const where = async () => {
+    const { href } = (await cdp.send("Runtime.evaluate", { expression: "({href: location.href})", returnByValue: true }, sessionId)).result.value;
+    try { const u = new URL(href); return /^https?:$/.test(u.protocol) ? u.host + u.pathname.replace(/\/$/, "") : ""; } catch { return ""; }
+  };
   const mouse = async (x, y) => {
     for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, sessionId);
   };
@@ -69,15 +81,15 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
     if (!req.url.startsWith(prefix)) return send(404, { error: "not_found" });
     const route = req.url.slice(prefix.length);
     try {
-      if (req.method === "GET" && route === "") return send(200, page({ expected, origin: await origin().catch(() => "?") }), "text/html; charset=utf-8");
+      if (req.method === "GET" && route === "") return send(200, page({ expected, where: await where().catch(() => "") }), "text/html; charset=utf-8");
       if (req.method === "GET" && route === "frames") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-        clients.add(res);
+        clients.add(res); emptySince = null;
         if (last) res.write(last);
-        req.on("close", () => clients.delete(res));
+        req.on("close", () => { clients.delete(res); if (!clients.size) emptySince = Date.now(); });
         return;
       }
-      if (req.method === "GET" && route === "origin") return send(200, { origin: await origin() });
+      if (req.method === "GET" && route === "origin") return send(200, { origin: await origin(), page: await where() });
       if (req.method !== "POST") return send(405, { error: "method" });
       if (req.headers.origin !== selfOrigin && req.headers.origin !== selfOrigin.replace("127.0.0.1", "localhost")) return send(403, { error: "cross_origin" });
       const body = await readJson(req);
@@ -122,7 +134,7 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
     url: `${selfOrigin}/v/${viewToken}/`,
     targetId: target.targetId,
     close: () => {
-      clearInterval(watching); watching = null;
+      clearInterval(watching); watching = null; clearInterval(abandonCheck);
       for (const res of clients) res.end();
       srv.closeAllConnections?.();
       srv.close();
@@ -147,40 +159,61 @@ function readJson(req) {
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-function page({ expected, origin }) {
-  return `<!doctype html><meta charset=utf-8><title>room</title>
+function page({ expected, where }) {
+  const site = expected ? new URL(expected).host : null;
+  return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>${site ? `Sign in to ${esc(site)}` : "Room"}</title>
 <style>
-:root{color-scheme:light dark;--bg:#111;--fg:#eee;--warn:#f5a524}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui;display:flex;flex-direction:column;height:100vh}
-header{display:flex;gap:12px;align-items:center;padding:8px 12px;border-bottom:1px solid #333}
-#origin{font:600 20px ui-monospace,monospace}
-#origin.bad{color:var(--warn)}
-main{flex:1;display:flex;justify-content:center;align-items:flex-start;overflow:auto}
-img{max-width:100%;cursor:crosshair;outline:none}
-form{display:flex;gap:6px;align-items:center}
-input{font:inherit;padding:4px 6px}
+:root{color-scheme:light dark;--bg:#fafafa;--card:#fff;--fg:#09090b;--muted:#71717a;--border:#e4e4e7;--ring:#a1a1aa;--btn:#18181b;--btn-fg:#fafafa;--warn:#b45309;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#09090b;--card:#111113;--fg:#fafafa;--muted:#a1a1aa;--border:#27272a;--ring:#52525b;--btn:#fafafa;--btn-fg:#18181b;--warn:#f59e0b;--ok:#4ade80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;-webkit-font-smoothing:antialiased}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--border)}
+.where{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 280px}
+.label{font-size:12px;color:var(--muted)}
+#where{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#where.bad{color:var(--warn)}
+form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input{font:inherit;height:36px;width:240px;max-width:100%;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;transition:box-shadow .15s,border-color .15s}
+input::placeholder{color:var(--muted)}
+button{font:inherit;font-weight:500;height:36px;padding:0 14px;border:0;border-radius:8px;background:var(--btn);color:var(--btn-fg);cursor:pointer;transition:opacity .15s}
+button:hover{opacity:.9}
+input:focus-visible,button:focus-visible,#screen:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 35%,transparent)}
+#sm{font-size:12px;color:var(--muted);min-width:5em}
+#sm.ok{color:var(--ok)} #sm.bad{color:var(--warn)}
+.help{font-size:12px;color:var(--muted);margin:2px 0 0}
+main{flex:1;display:flex;justify-content:center;align-items:flex-start;overflow:auto;padding:16px}
+#screen{max-width:100%;border-radius:8px;border:1px solid var(--border);cursor:crosshair;display:none}
+#state{margin:auto;color:var(--muted);text-align:center;max-width:36em}
 </style>
 <header>
-  <span>Tab is on</span><span id=origin>${esc(origin)}</span>
-  ${expected ? `<form id=sf autocomplete=off><span>Sign-in for <b>${esc(expected)}</b>:</span>
-    <input id=sv type=password placeholder="paste password or code" autocomplete=off>
-    <button>Send to focused field</button><span id=sm></span></form>` : ""}
+  <div class=where><span class=label>The room's tab is on</span><span id=where aria-live=polite>${where ? esc(where) : "Loading…"}</span>
+    ${expected ? `<p class=help>Sign in to ${esc(site)} in the screen below. This page closes by itself once you're in.</p>` : `<p class=help>Click and type in the screen below. Agents can't use this tab while it's open here.</p>`}</div>
+  ${expected ? `<form id=sf autocomplete=off>
+    <label class=label for=sv>Password or code</label>
+    <input id=sv type=password placeholder="Paste it here" autocomplete=off>
+    <button>Send to the field you clicked</button><span id=sm role=status aria-live=polite></span></form>` : ""}
 </header>
-<main><img id=screen tabindex=0 alt="room screen"></main>
+<main><p id=state aria-live=polite>Waiting for the room's screen…</p><img id=screen tabindex=0 alt="The room's screen: click and type here"></main>
 <script>
 const expected = ${JSON.stringify(expected)};
-const img = document.getElementById("screen"); let dev = {w:1440,h:900};
+const img = document.getElementById("screen"), state = document.getElementById("state"); let dev = {w:1440,h:900};
+const gone = (msg) => { document.getElementById("sf")?.remove(); img.style.display = "none"; state.style.display = ""; state.textContent = msg; };
 const es = new EventSource("frames");
-es.onmessage = (e) => { const f = JSON.parse(e.data); img.src = "data:image/jpeg;base64," + f.data; if (f.w) dev = {w:f.w,h:f.h}; };
+es.onmessage = (e) => { const f = JSON.parse(e.data); img.src = "data:image/jpeg;base64," + f.data; img.style.display = "block"; state.style.display = "none"; if (f.w) dev = {w:f.w,h:f.h}; };
+es.onerror = () => { es.close(); gone(expected ? "This sign-in page has closed: you're signed in, or it was stopped. Run rooms signin again if you still need to sign in." : "This viewer has closed. Run rooms view again to watch the room."); };
 const post = (p, b) => fetch(p, {method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify(b)});
 img.addEventListener("click", (e) => { const r = img.getBoundingClientRect(); post("input", {type:"click", x: Math.round((e.clientX - r.left) * dev.w / r.width), y: Math.round((e.clientY - r.top) * dev.h / r.height)}); img.focus(); });
 const special = new Set(["Enter","Tab","Backspace","Escape","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Delete"]);
 img.addEventListener("keydown", (e) => { if (special.has(e.key)) { e.preventDefault(); post("input", {type:"key", key:e.key}); } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) { e.preventDefault(); post("input", {type:"text", text:e.key}); } });
 img.addEventListener("paste", (e) => { const t = e.clipboardData.getData("text"); if (t) post("input", {type:"text", text:t}); });
-setInterval(async () => { try { const o = (await (await fetch("origin")).json()).origin; const el = document.getElementById("origin"); el.textContent = o; el.className = expected && o !== expected ? "bad" : ""; } catch {} }, 1500);
+const where = document.getElementById("where");
+setInterval(async () => { try { const o = await (await fetch("origin")).json(); where.textContent = o.page || "Loading…"; where.className = expected && o.page && o.origin !== expected ? "bad" : ""; } catch {} }, 1500);
 const sf = document.getElementById("sf");
 if (sf) sf.addEventListener("submit", async (e) => { e.preventDefault(); const sv = document.getElementById("sv"), sm = document.getElementById("sm");
+  if (!sv.value) { sm.className = "bad"; sm.textContent = "Paste it first"; return; }
   const r = await post("secret", {value: sv.value, expect: expected}); sv.value = "";
-  sm.textContent = r.ok ? "sent" : (await r.json()).error === "origin_changed" ? "refused: the tab is not on " + expected : "failed"; });
+  const err = r.ok ? null : (await r.json()).error;
+  sm.className = r.ok ? "ok" : "bad";
+  sm.textContent = r.ok ? "Sent" : err === "origin_changed" ? "Not sent: the tab left " + ${JSON.stringify(site)} : err === "frame_focus" ? "Not sent: click the field itself first" : err === "not_typed" ? "Not sent: click a text field first" : "Not sent"; });
 </script>`;
 }
