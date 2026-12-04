@@ -311,3 +311,15 @@ test("the viewer's bar says in words which page the tab shows, never 'null', and
     assert.deepEqual(await (await fetch(s.v.url + "origin")).json(), { origin: "https://app.a.test", page: "app.a.test/login" });
   } finally { s.close(); }
 });
+
+test("the bar is one line of essentials: the page, a field and Insert", async () => {
+  const s = await setup({ signin: "https://app.a.test/login" });
+  try {
+    const html = await (await fetch(s.v.url)).text();
+    const bar = html.slice(html.indexOf("<header>"), html.indexOf("</header>")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    assert.equal(bar, "app.a.test/login Insert");
+    assert.match(html, /placeholder="Password or code"/);
+    assert.match(html, /aria-label="Password or code"/);
+    assert.match(html, /title="Types into the field you clicked in the screen"/);
+  } finally { s.close(); }
+});

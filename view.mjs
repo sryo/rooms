@@ -167,31 +167,26 @@ function page({ expected, where }) {
 @media (prefers-color-scheme:dark){:root{--bg:#09090b;--card:#111113;--fg:#fafafa;--muted:#a1a1aa;--border:#27272a;--ring:#52525b;--btn:#fafafa;--btn-fg:#18181b;--warn:#f59e0b;--ok:#4ade80}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;height:100vh;-webkit-font-smoothing:antialiased}
-header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--border)}
-.where{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 280px}
-.label{font-size:12px;color:var(--muted)}
-#where{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:8px 16px;min-height:52px;background:var(--card);border-bottom:1px solid var(--border)}
+#where{flex:1 1 200px;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #where.bad{color:var(--warn)}
-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-input{font:inherit;height:36px;width:240px;max-width:100%;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;transition:box-shadow .15s,border-color .15s}
+form{display:flex;gap:8px;align-items:center;flex:0 1 auto;min-width:0}
+input{font:inherit;height:36px;width:220px;min-width:0;flex:1 1 auto;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit;transition:box-shadow .15s,border-color .15s}
 input::placeholder{color:var(--muted)}
 button{font:inherit;font-weight:500;height:36px;padding:0 14px;border:0;border-radius:8px;background:var(--btn);color:var(--btn-fg);cursor:pointer;transition:opacity .15s}
 button:hover{opacity:.9}
 input:focus-visible,button:focus-visible,#screen:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 35%,transparent)}
-#sm{font-size:12px;color:var(--muted);min-width:5em}
+#sm{font-size:12px;color:var(--muted);white-space:nowrap}
 #sm.ok{color:var(--ok)} #sm.bad{color:var(--warn)}
-.help{font-size:12px;color:var(--muted);margin:2px 0 0}
 main{flex:1;display:flex;justify-content:center;align-items:flex-start;overflow:auto;padding:16px}
 #screen{max-width:100%;border-radius:8px;border:1px solid var(--border);cursor:crosshair;display:none}
 #state{margin:auto;color:var(--muted);text-align:center;max-width:36em}
 </style>
 <header>
-  <div class=where><span class=label>The room's tab is on</span><span id=where aria-live=polite>${where ? esc(where) : "Loading…"}</span>
-    ${expected ? `<p class=help>Sign in to ${esc(site)} in the screen below. This page closes by itself once you're in.</p>` : `<p class=help>Click and type in the screen below. Agents can't use this tab while it's open here.</p>`}</div>
-  ${expected ? `<form id=sf autocomplete=off>
-    <label class=label for=sv>Password or code</label>
-    <input id=sv type=password placeholder="Paste it here" autocomplete=off>
-    <button>Send to the field you clicked</button><span id=sm role=status aria-live=polite></span></form>` : ""}
+  <span id=where aria-live=polite>${where ? esc(where) : "Loading…"}</span>
+  ${expected ? `<form id=sf autocomplete=off><span id=sm role=status aria-live=polite></span>
+    <input id=sv type=password placeholder="Password or code" aria-label="Password or code" autocomplete=off>
+    <button title="Types into the field you clicked in the screen">Insert</button></form>` : ""}
 </header>
 <main><p id=state aria-live=polite>Waiting for the room's screen…</p><img id=screen tabindex=0 alt="The room's screen: click and type here"></main>
 <script>
@@ -210,10 +205,11 @@ const where = document.getElementById("where");
 setInterval(async () => { try { const o = await (await fetch("origin")).json(); where.textContent = o.page || "Loading…"; where.className = expected && o.page && o.origin !== expected ? "bad" : ""; } catch {} }, 1500);
 const sf = document.getElementById("sf");
 if (sf) sf.addEventListener("submit", async (e) => { e.preventDefault(); const sv = document.getElementById("sv"), sm = document.getElementById("sm");
-  if (!sv.value) { sm.className = "bad"; sm.textContent = "Paste it first"; return; }
+  if (!sv.value) { sv.focus(); return; }
   const r = await post("secret", {value: sv.value, expect: expected}); sv.value = "";
   const err = r.ok ? null : (await r.json()).error;
   sm.className = r.ok ? "ok" : "bad";
-  sm.textContent = r.ok ? "Sent" : err === "origin_changed" ? "Not sent: the tab left " + ${JSON.stringify(site)} : err === "frame_focus" ? "Not sent: click the field itself first" : err === "not_typed" ? "Not sent: click a text field first" : "Not sent"; });
+  sm.textContent = r.ok ? "Inserted" : err === "origin_changed" ? "Not inserted: the tab left " + ${JSON.stringify(site)} : err === "frame_focus" ? "Not inserted: click the field itself" : err === "not_typed" ? "Not inserted: click a text field" : "Not inserted";
+  clearTimeout(sm.t); sm.t = setTimeout(() => { sm.textContent = ""; }, 4000); });
 </script>`;
 }
