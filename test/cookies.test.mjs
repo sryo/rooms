@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createRooms, RoomsError, main } from "../rooms.mjs";
+import { createRooms, RoomsError, main, SOURCE_PROFILES, macKeychain } from "../rooms.mjs";
 import { chromeKey, encryptCookie, decryptCookie, ROOM_KEY } from "../cookies.mjs";
 import { tmpHome, fakeRuntime, fakeFetch } from "./helpers.mjs";
 
@@ -134,4 +134,21 @@ test("copying cookies refuses a public suffix, which would copy every site under
   for (const site of ["co.uk", "com.ar", "github.io", "com"]) {
     assert.equal(await code(s.rooms.copyCookies("work", { from: s.srcProfile, sites: [site] })), site === "com" ? "bad_site" : "public_suffix", site);
   }
+});
+
+// Chrome keeps one Keychain item for every channel: Canary has no "Chrome Canary Safe Storage".
+test("signin --from canary reads the one Chrome Safe Storage item, by service and account", () => {
+  assert.deepEqual(SOURCE_PROFILES.canary.slice(2), ["Chrome Safe Storage", "Chrome"]);
+  assert.deepEqual(SOURCE_PROFILES.chrome.slice(2), ["Chrome Safe Storage", "Chrome"]);
+  let argv;
+  assert.equal(macKeychain("Chrome Safe Storage", "Chrome", (cmd, a) => { argv = [cmd, ...a]; return { status: 0, stdout: "s3cret\n" }; }), "s3cret");
+  assert.deepEqual(argv, ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage", "-a", "Chrome"]);
+});
+
+test("a missing Keychain item says it's missing, not that the request was denied", () => {
+  const code = (status) => { try { macKeychain("X Safe Storage", "X", () => ({ status, stdout: "" })); } catch (e) { return [e.code, e.message]; } };
+  const [missing, says] = code(44);
+  assert.equal(missing, "keychain_missing");
+  assert.match(says, /X Safe Storage/);
+  assert.equal(code(51)[0], "keychain_denied");
 });

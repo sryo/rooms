@@ -69,14 +69,18 @@ const DEVICES = {
   phone: ["--user-agent=Mozilla/5.0 (Linux; Android 14) Mobile", "--touch-events=enabled", "--window-size=412,915", "--force-device-scale-factor=2.63"],
 };
 
-const SOURCE_PROFILES = {
-  canary: ["Google", "Chrome Canary", "Chrome Canary Safe Storage"],
-  chrome: ["Google", "Chrome", "Chrome Safe Storage"],
+// [folder, profile folder, Keychain service, account]. Every Chrome channel keeps its cookie key in
+// the one "Chrome Safe Storage" item, account "Chrome"; there is no Canary item of its own.
+export const SOURCE_PROFILES = {
+  canary: ["Google", "Chrome Canary", "Chrome Safe Storage", "Chrome"],
+  chrome: ["Google", "Chrome", "Chrome Safe Storage", "Chrome"],
 };
 
-function macKeychain(service) {
-  const r = spawnSync("security", ["find-generic-password", "-w", "-s", service], { encoding: "utf8", timeout: 120000, maxBuffer: 4096 });
-  if (r.status !== 0 || !r.stdout) fail("keychain_denied", `could not read ${service}; allow the Keychain request and retry`);
+// `security` exits 44 (errSecItemNotFound) at once, with no Keychain dialog, when the item is missing.
+export function macKeychain(service, account, run = spawnSync) {
+  const r = run("security", ["find-generic-password", "-w", "-s", service, ...(account ? ["-a", account] : [])], { encoding: "utf8", timeout: 120000, maxBuffer: 4096 });
+  if (r.status === 44) fail("keychain_missing", `no Keychain item '${service}'${account ? ` for account '${account}'` : ""}; open that browser once so it creates it, then retry`);
+  if (r.status !== 0 || !r.stdout) fail("keychain_denied", `could not read ${service}; allow the Keychain request (choose Allow) and retry`);
   return r.stdout.replace(/\r?\n$/, "");
 }
 
@@ -957,7 +961,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const sourceProfile = alias ? join(homedir(), "Library", "Application Support", alias[0], alias[1], "Default") : from;
       if (typeof sourceProfile !== "string" || !isAbsolute(sourceProfile)) fail("bad_source", "--from must be canary, chrome, or an absolute profile path");
       if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}`);
-      const secret = keychain(alias?.[2] ?? "Chrome Safe Storage");
+      const secret = keychain(alias?.[2] ?? "Chrome Safe Storage", alias?.[3] ?? "Chrome");
       if (typeof secret !== "string" || !secret) fail("keychain_denied", "the Chrome Safe Storage secret was not available");
       try {
         const r = await copyCookies({ sourceProfile, roomProfile, sites: selected, password: secret });
