@@ -849,7 +849,11 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       try { origin = new URL(url).origin; } catch { fail("bad_url", `'${url}' is not a URL`); }
       if (!origin.startsWith("https://")) fail("bad_url", `'${url}': sites must be https`);
       try { new RegExp(signedOut); } catch { fail("bad_pattern", `'${signedOut}' is not a regular expression`); }
-      return withRegistryLock(() => {
+      // check reads where the page lands, so a page anyone can open (a site's home) passes signed in
+      // or out. Asked once, from the host, without cookies; a site that can't be reached isn't judged.
+      let opensSignedOut = false;
+      try { const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) }); opensSignedOut = r.status >= 200 && r.status < 300; } catch {}
+      const sites = await withRegistryLock(() => {
         const reg = load();
         const room = reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`);
         room.sites ??= [];
@@ -859,6 +863,9 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         save(reg);
         return room.sites;
       });
+      if (!opensSignedOut) return sites;
+      const warning = `${url} opens without a sign-in, so rooms check can't tell signed in from signed out; add a page only signed-in people see: rooms site add ${name} ${origin}/<a page only signed-in people see>`;
+      return sites.map((s) => (s.origin === origin ? { ...s, warning } : s));
     },
     async sites(name) { return get(name).sites ?? []; },
 
@@ -1061,20 +1068,21 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     if (st.state !== "up") throw new RoomsError("room_down", `room '${name}' is ${st.state}; ${remedies.up(name)}`);
     const origin = signin ? new URL(signin).origin : undefined;
     const site = signin ? (await rooms.sites(name)).find((s) => s.origin === origin) : undefined;
-    let tab, release, ended = false;
+    let tab, release, ended = false, signedIn;
+    const done = new Promise((r) => { signedIn = r; });
     const end = async (reason) => {
       if (ended) return;
       ended = true;
       await release?.();
       await rooms.logEvent(name, "handoff.ended", { tab, reason, ...(origin && { origin }) });
     };
-    const v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: () => end("signed_in"), log: (m) => console.error(m) });
+    const v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: async () => { await end("signed_in"); signedIn(); }, log: (m) => console.error(m) });
     tab = `room:${name}:${v.targetId}`;
     release = await rooms.holdTab(name, v.targetId);
     await rooms.logEvent(name, "handoff.started", { tab, reason: signin ? "signin" : "view", ...(origin && { origin }) });
     out(v.url);
     if (!noOpen) spawnSync("open", [v.url]);
-    try { await untilClosed(); }
+    try { if (await Promise.race([untilClosed(), done.then(() => "signed_in")]) === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`); }
     finally { await end("closed"); v.close(); }
     return 0;
   }

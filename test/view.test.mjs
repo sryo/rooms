@@ -68,7 +68,7 @@ test("a secret goes only to the expected origin, and is never echoed or logged",
 
 test("when the tab navigated to another origin since the sheet opened, the secret is refused", async () => {
   const s = await setup({ signin: "https://app.a.test" });
-  s.chrome.targets.get("T0").url = "https://phish.example/login";
+  s.chrome.targets.get(s.v.targetId).url = "https://phish.example/login";
   const r = await s.post("secret", { value: SECRET, expect: "https://app.a.test" });
   assert.equal(r.status, 409);
   assert.equal(s.chrome.inserted.length, 0);
@@ -101,7 +101,7 @@ test("a sign-in sheet for a site with no tab yet opens one on the sign-in URL", 
 
 test("a secret is refused when focus is inside an embedded frame, and nothing is typed", async () => {
   const s = await setup({ signin: "https://app.a.test" });
-  s.chrome.targets.get("T0").framed = true;
+  s.chrome.targets.get(s.v.targetId).framed = true;
   const r = await s.post("secret", { value: SECRET, expect: "https://app.a.test" });
   assert.equal(r.status, 409);
   assert.equal((await r.json()).error, "frame_focus");
@@ -220,4 +220,20 @@ test("the screencast is the room's size, not a fixed 1440x900", async (t) => {
   t.after(() => v.close());
   const cast = chrome.log.find((l) => l.method === "Page.startScreencast");
   assert.deepEqual([cast.params.maxWidth, cast.params.maxHeight], [2560, 1440]);
+});
+
+test("a sign-in sheet opens its own tab on the sign-in URL, never an agent's tab on that site, and closes it after", async () => {
+  const chrome = new FakeChrome();
+  chrome.targets.set("T0", { url: "https://www.figma.com/" }); // an agent's tab, showing the site as a visitor
+  const v = await startViewer({
+    wsUrl: "ws://room/devtools/browser/x",
+    connect: (u) => connectCdp(u, { WebSocket: chrome.WebSocket, timeoutMs: 500 }),
+    signin: "https://www.figma.com/login",
+  });
+  assert.notEqual(v.targetId, "T0");
+  assert.equal(chrome.targets.get(v.targetId).url, "https://www.figma.com/login");
+  v.close();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!chrome.targets.has(v.targetId), "the sign-in tab is closed");
+  assert.ok(chrome.targets.has("T0"), "the agent's tab stays");
 });

@@ -133,3 +133,32 @@ test("a plain view also holds the tab, and closing it ends the handoff", async (
   const last = (await rooms.events("work")).at(-1);
   assert.deepEqual([last.event, last.reason], ["handoff.ended", "closed"]);
 });
+
+test("signin returns on its own once the site is signed in, so the terminal is free for the next command", async () => {
+  const { home, rooms } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  let signedIn, closed = false;
+  const viewer = async (name, opts) => { signedIn = opts.onSignedIn; return { url: "u", targetId: "T9", close: () => { closed = true; } }; };
+  const running = main(["signin", "work", "https://app.a.test/login", "--no-open"], rooms, () => {}, { tty: false, viewer, untilClosed: () => new Promise(() => {}) });
+  while (!signedIn) await new Promise((r) => setTimeout(r, 5));
+  await signedIn("https://app.a.test/dashboard");
+  assert.equal(await running, 0);
+  assert.ok(closed, "the viewer closes");
+  assert.equal(viewing(home, "T9"), null);
+});
+
+test("a viewer whose terminal closes (SIGHUP) ends the handoff and gives the tab back", async () => {
+  const { home, rooms } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  let opened = false;
+  const viewer = async () => { opened = true; return { url: "u", targetId: "T2", close: () => {} }; };
+  const running = main(["view", "work", "--no-open"], rooms, () => {}, { tty: false, viewer });
+  while (!opened || !viewing(home, "T2")) await new Promise((r) => setTimeout(r, 5));
+  process.emit("SIGHUP", "SIGHUP");
+  assert.equal(await running, 0);
+  assert.equal(viewing(home, "T2"), null);
+  assert.deepEqual(["handoff.ended", "closed"], (({ event, reason }) => [event, reason])((await rooms.events("work")).at(-1)));
+  assert.equal(process.listenerCount("SIGINT"), 0, "no listener left behind");
+});

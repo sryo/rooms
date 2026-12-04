@@ -15,11 +15,10 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
   const viewToken = randomBytes(16).toString("hex");
   const expected = signin ? new URL(signin).origin : null;
 
-  // The tab to show: the one on the sign-in origin if there is one, else the first page.
-  const { targetInfos } = await cdp.send("Target.getTargets");
-  const pages = targetInfos.filter((t) => t.type === "page");
-  const onExpected = expected && pages.find((t) => { try { return new URL(t.url).origin === expected; } catch { return false; } });
-  let target = expected ? onExpected : pages[0];
+  // The tab to show: with a sign-in sheet, a new tab on the sign-in URL, closed with the viewer, so an
+  // agent's tab on that site is never taken or judged; else the first page.
+  let target = null;
+  if (!signin) target = (await cdp.send("Target.getTargets")).targetInfos.find((t) => t.type === "page");
   if (!target) target = { targetId: (await cdp.send("Target.createTarget", { url: signin ?? "about:blank" })).targetId };
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
 
@@ -122,7 +121,13 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
       for (const res of clients) res.end();
       srv.closeAllConnections?.();
       srv.close();
-      cdp.send("Page.stopScreencast", {}, sessionId).catch(() => {}).finally(() => cdp.close());
+      // The sign-in tab goes, unless it is the room's last: closing that would close the browser.
+      const closeOwn = async () => {
+        if (!signin) return;
+        const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
+        if (pages.some((t) => t.targetId !== target.targetId)) await cdp.send("Target.closeTarget", { targetId: target.targetId });
+      };
+      cdp.send("Page.stopScreencast", {}, sessionId).catch(() => {}).then(() => closeOwn().catch(() => {})).finally(() => cdp.close());
     },
   };
 }
