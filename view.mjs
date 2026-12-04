@@ -177,6 +177,8 @@ button{font:inherit;font-weight:500;height:36px;padding:0 14px;border:0;border-r
 button:hover{opacity:.9}
 input:focus-visible,button:focus-visible,#screen:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 35%,transparent)}
 #sm{font-size:12px;color:var(--muted);white-space:nowrap}
+#sm:empty{display:none}
+@media (max-width:600px){form{flex:1 1 100%}input{width:auto}}
 #sm.ok{color:var(--ok)} #sm.bad{color:var(--warn)}
 main{flex:1;display:flex;justify-content:center;align-items:flex-start;overflow:auto;padding:16px}
 #screen{max-width:100%;border-radius:8px;border:1px solid var(--border);cursor:crosshair;display:none}
