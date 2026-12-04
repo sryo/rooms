@@ -1083,7 +1083,7 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     out(v.url);
     if (!noOpen) spawnSync("open", [v.url]);
     try { if (await Promise.race([untilClosed(), done.then(() => "signed_in")]) === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`); }
-    finally { await end("closed"); v.close(); }
+    finally { await end("closed"); await v.close(); }
     return 0;
   }
   try {

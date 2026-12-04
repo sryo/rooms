@@ -232,8 +232,49 @@ test("a sign-in sheet opens its own tab on the sign-in URL, never an agent's tab
   });
   assert.notEqual(v.targetId, "T0");
   assert.equal(chrome.targets.get(v.targetId).url, "https://www.figma.com/login");
-  v.close();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.ok(!chrome.targets.has(v.targetId), "the sign-in tab is closed");
+  await v.close();
+  assert.ok(!chrome.targets.has(v.targetId), "the sign-in tab is closed by the time close returns");
   assert.ok(chrome.targets.has("T0"), "the agent's tab stays");
+});
+
+test("a sign-in sheet on a page anyone can open isn't signed in until the site was seen signed out or sent the tab elsewhere", async () => {
+  const chrome = new FakeChrome();
+  let signedIn = 0;
+  const v = await startViewer({
+    wsUrl: "ws://room/devtools/browser/x",
+    connect: (u) => connectCdp(u, { WebSocket: chrome.WebSocket, timeoutMs: 500 }),
+    signin: "https://www.figma.com",
+    signedOut: "(^|/)login([/?#]|$)",
+    onSignedIn: () => { signedIn++; },
+    pollMs: 10,
+  });
+  try {
+    chrome.targets.get(v.targetId).url = "about:blank";
+    await new Promise((r) => setTimeout(r, 40));
+    chrome.targets.get(v.targetId).url = "https://www.figma.com/";
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(signedIn, 0, "the home page, as a visitor, after a blank tab");
+    chrome.targets.get(v.targetId).url = "https://www.figma.com/login";
+    await new Promise((r) => setTimeout(r, 60));
+    chrome.targets.get(v.targetId).url = "https://www.figma.com/files";
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(signedIn, 1);
+  } finally { await v.close(); }
+});
+
+test("a sign-in sheet the site redirects past its sign-in page (already signed in) ends at once", async () => {
+  const chrome = new FakeChrome({ redirects: { "https://www.figma.com/login": "https://www.figma.com/files" } });
+  let signedIn = 0;
+  const v = await startViewer({
+    wsUrl: "ws://room/devtools/browser/x",
+    connect: (u) => connectCdp(u, { WebSocket: chrome.WebSocket, timeoutMs: 500 }),
+    signin: "https://www.figma.com/login",
+    signedOut: "(^|/)login([/?#]|$)",
+    onSignedIn: () => { signedIn++; },
+    pollMs: 10,
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(signedIn, 1);
+  } finally { await v.close(); }
 });

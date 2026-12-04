@@ -35,13 +35,18 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
   let watching = null;
   if (signin && onSignedIn) {
     const pattern = signedOut ? new RegExp(signedOut, "i") : null;
+    const asked = new URL(signin).href;
+    let seenSignedOut = false;
     const look = "({href: location.href, origin: location.origin, pw: [...document.querySelectorAll('input[type=password]')].some((e) => e.offsetParent !== null)})";
     watching = setInterval(async () => {
       let v;
       try { v = (await cdp.send("Runtime.evaluate", { expression: look, returnByValue: true }, sessionId)).result.value; } catch { return; }
-      if (!watching || !v || v.origin !== expected || v.pw) return;
+      if (!watching || !v || !/^https?:/.test(v.href)) return; // about:blank while the page loads
       const u = new URL(v.href);
-      if (pattern?.test(u.pathname + u.search)) return;
+      if (v.origin !== expected || v.pw || pattern?.test(u.pathname + u.search)) { seenSignedOut = true; return; }
+      // A page anyone can open passes the rule signed in or out, so it counts only once the site
+      // was seen signed out or sent the tab somewhere other than the URL asked for.
+      if (!seenSignedOut && u.href === asked) return;
       clearInterval(watching); watching = null;
       onSignedIn(v.href);
     }, pollMs);
@@ -127,7 +132,7 @@ export async function startViewer({ wsUrl, connect, signin = null, signedOut = n
         const pages = (await cdp.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page");
         if (pages.some((t) => t.targetId !== target.targetId)) await cdp.send("Target.closeTarget", { targetId: target.targetId });
       };
-      cdp.send("Page.stopScreencast", {}, sessionId).catch(() => {}).then(() => closeOwn().catch(() => {})).finally(() => cdp.close());
+      return cdp.send("Page.stopScreencast", {}, sessionId).catch(() => {}).then(() => closeOwn().catch(() => {})).finally(() => cdp.close());
     },
   };
 }
