@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, statSync, readFileSync, mkdirSync, rmSync, writeFileSync, copyFileSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { createRooms, RoomsError, stableNode, containerBin } from "../rooms.mjs";
+import { createRooms, RoomsError, stableNode, containerBin, remedyFor } from "../rooms.mjs";
 import { acquireFileLock } from "../locks.mjs";
 import { tmpHome, fakeRuntime, fakeFetch } from "./helpers.mjs";
 
@@ -175,6 +175,20 @@ test("the awake hold waits on the container's runtime helper, so it ends when th
   await rooms.init("work");
   await rooms.up("work");
   assert.deepEqual(waited, [777]);
+});
+
+test("R4 at the memory limit, up names the rooms that are up and a tab in one before stopping any", async () => {
+  const home = tmpHome(), runtime = fakeRuntime();
+  const rooms = createRooms({ home, runtime, fetch: fakeFetch(), sleep: async () => {}, memory: "3G", physicalMemory: 6 * 2 ** 30 });
+  await rooms.init("a");
+  await rooms.init("b");
+  await rooms.up("a");
+  const e = await rooms.up("b").then(() => null, (x) => x);
+  assert.equal(e.code, "no_memory");
+  assert.match(e.message, /rooms up: a\b/);
+  const remedy = remedyFor(e, "b");
+  assert.match(remedy, /^new_tab \{url, app:"room:b"\} opens the page in a\b/);
+  assert.ok(remedy.indexOf("rooms down") > remedy.indexOf("new_tab"), remedy);
 });
 
 test("up refuses a room that would put the rooms past 80% of the Mac's memory, and stops nothing", async () => {

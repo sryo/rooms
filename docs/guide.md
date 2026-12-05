@@ -40,7 +40,7 @@ Set a room up while it's down, and before signing in, since a new user agent can
 
 ## With perch
 
-`list_tabs {app:"room"}` lists the tabs in your rooms and `new_tab {app:"room:work"}` opens one, in its own window so it keeps drawing. Every other tool takes that tab as `target: {tabId}`; without a target, perch drives your own browser, not the room. Anything else that speaks CDP connects through `rooms endpoint work --ws`.
+`list_tabs {app:"room"}` lists the tabs in your rooms and `new_tab {app:"room:work"}` opens one, in its own window so it keeps drawing. Every other tool takes that tab as `target: {tabId}`; without a target, perch drives your own browser, not the room. A room that is down, say one that can't start because the rooms already use the memory they may, still takes `new_tab {url, app:"room:work"}`: perch opens the page in a room that is up and signed in to its site, at `work`'s screen size, and says which. Anything else that speaks CDP connects through `rooms endpoint work --ws`.
 
 While you watch a room in `rooms view` or `rooms signin`, you hold the tab it shows, and agents get `tab_held` until you close it. Both run in the background and give the terminal back at once. `signin` opens a tab of its own and ends by itself once the site is signed in; either ends a minute after you close its page.
 

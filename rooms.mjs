@@ -83,7 +83,7 @@ export const remedies = {
   no_port: () => "none: all 100 ports are assigned; a person has to remove a room from ~/.rooms/rooms.json",
   profile_missing: (name) => `rooms snapshot list ${name}, then rooms snapshot restore ${name} <id>`,
   profile_in_use: (name) => `it is already up: ${remedies.endpoint(name)}`,
-  no_memory: (name) => `rooms status, then rooms down a room nothing uses, or rooms set ${name} memory=<less>`,
+  no_memory: (name, up) => `${up?.length ? `new_tab {url, app:"room:${name}"} opens the page in ${up.join(" or ")} (an up room with its site's cookies, at ${name}'s size), with no new room; else ` : ""}rooms status, then rooms down a room nothing uses, or rooms set ${name} memory=<less>`,
   profile_newer: (name) => `rooms update && rooms up ${name}, or rooms snapshot list ${name}, then rooms snapshot restore ${name} <id>`,
   health_timeout: (name) => `rooms logs ${name}, then rooms up ${name}`,
   bad_name: () => "rooms init <name>, with lowercase letters, digits and dashes, starting with a letter",
@@ -482,7 +482,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     const all = load().rooms, size = (r) => r?.memory ?? memory;
     const running = [...containers()].filter(([id, s]) => id.startsWith("rooms-") && s === "running").map(([id]) => all[id.slice(6)]);
     const used = running.reduce((n, r) => n + mebibytes(size(r)), 0);
-    if ((used + mebibytes(size(room))) * 1048576 > 0.8 * physicalMemory) fail("no_memory", `${running.length} rooms are up using ${Math.round(used / 1024)} GB; ${name} needs ${size(room)} more, past 80% of this Mac's ${Math.round(physicalMemory / 2 ** 30)} GB. rooms list shows them; rooms down one that isn't in use`);
+    if ((used + mebibytes(size(room))) * 1048576 > 0.8 * physicalMemory) fail("no_memory", `${running.length} rooms are up using ${Math.round(used / 1024)} GB; ${name} needs ${size(room)} more, past 80% of this Mac's ${Math.round(physicalMemory / 2 ** 30)} GB; rooms up: ${running.map((r) => r?.name).filter(Boolean).join(", ")}`, running.map((r) => r?.name).filter(Boolean));
     // An older Chromium wipes a newer profile's cookie jar (Linux has no downgrade guard), so a room
     // never starts on an older major version. A patch-level drop changes no database and is logged.
     const profileAt = runtime.imageVersion ? profileVersion(join(room.profile, "Last Version")) : null;
