@@ -110,7 +110,7 @@ test("exit 3 means not up, as loft's status does; --json errors are JSON on stdo
   const failing = { status: () => { throw new RoomsError("room_unknown", "no room 'z'"); } };
   const j = await run(["status", "z", "--json"], failing, { tty: true });
   assert.equal(j.exit, 1);
-  assert.deepEqual(JSON.parse(j.lines.join("")), { ok: false, code: "room_unknown", error: "no room 'z'" });
+  assert.deepEqual(JSON.parse(j.lines.join("")), { ok: false, code: "room_unknown", error: "no room 'z'", remedy: "rooms status lists the rooms; rooms init z makes a new one, signed out" });
 });
 
 test("run through a symlink (npm link's bin), the command still runs", async () => {

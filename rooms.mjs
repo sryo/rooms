@@ -16,10 +16,12 @@ import { cloneFile as apfsClone, checkpointProfile, restoreProfile } from "./che
 import { appendEvent, readEvents } from "./events.mjs";
 import { acquireFileLock, acquireFileLockSync } from "./locks.mjs";
 
+// Every error starts with a stable code; `remedies[code]` turns it into the next step, given the
+// room and `extra` (a URL, a path or another room) when the step needs one.
 export class RoomsError extends Error {
-  constructor(code, message) { super(`${code}: ${message}`); this.code = code; }
+  constructor(code, message, extra) { super(`${code}: ${message}`); this.code = code; this.extra = extra; }
 }
-const fail = (code, message) => { throw new RoomsError(code, message); };
+const fail = (code, message, extra) => { throw new RoomsError(code, message, extra); };
 // Homebrew's node lives under Cellar/<version>, which an upgrade removes; its opt/
 // link follows the upgrade, so a login agent keeps starting.
 export const stableNode = (p) => String(p).replace(/^(.*)\/Cellar\/(node(?:@[^/]+)?)\/[^/]+\/bin\/node$/, "$1/opt/$2/bin/node");
@@ -52,11 +54,80 @@ function chromeFlags(flags) {
 }
 // The one place that spells the commands rooms tells people and agents to run, so a result's
 // `remedy` stays right when a command changes.
+// Keyed by command, then by error code; a remedy with no step an agent can take starts with "none:".
 export const remedies = {
   signin: (name, url) => `rooms signin ${name} ${url}`,
   up: (name) => `rooms up ${name}`,
   check: (name) => `rooms check ${name}`,
+  endpoint: (name) => `rooms endpoint ${name}`,
+  restart: (name) => `rooms down ${name} && rooms up ${name}`,
+  again: () => "run the same command again in a few seconds",
+  usage: () => "rooms help lists the commands and their arguments",
+  unexpected: () => "none: rooms has no step for this error; the message says what failed",
+  bad_flag: (name) => `rooms flags set ${name} with up to eight of --user-agent=<ua> --touch-events=enabled|disabled --force-device-scale-factor=<0.5-4> --window-size=<w>,<h>, or rooms set ${name} device=phone|desktop`,
+  keychain_missing: (name) => `rooms signin ${name} --from room:<another room> <site>, or rooms signin ${name} <url> to sign in once in the room`,
+  keychain_denied: (name) => remedies.keychain_missing(name),
+  runtime_error: () => `container system start, then ${remedies.again()}`,
+  runtime_missing: () => "brew install container && container system start",
+  bad_memory: (name) => `rooms set ${name} memory=2G`,
+  bad_idle: (name) => `rooms set ${name} idle=30m`,
+  bad_grow: (name) => `rooms set ${name} grow=off, or a grow at least the room's memory`,
+  bad_device: (name) => `rooms set ${name} device=desktop`,
+  bad_size: (name) => `rooms set ${name} size=1280x800`,
+  bad_setting: (name) => `rooms set ${name} memory=<n>G grow=<n>G|off idle=<n>m|off device=phone|desktop size=<w>x<h>`,
+  registry_corrupt: () => "none: ~/.rooms/rooms.json has to be fixed by hand, since moving it aside forgets every room",
+  registry_version: () => "curl -fsSL https://raw.githubusercontent.com/sryo/rooms/main/install.sh | bash, to update rooms",
+  registry_busy: () => remedies.again(),
+  rotation_pending_corrupt: (name, file = "~/.rooms/run/token-pending.json") => `rm ${file} && rooms rotate ${name}`,
+  room_unknown: (name) => `rooms status lists the rooms; rooms init ${name} makes a new one, signed out`,
+  no_port: () => "none: all 100 ports are assigned; a person has to remove a room from ~/.rooms/rooms.json",
+  profile_missing: (name) => `rooms snapshot list ${name}, then rooms snapshot restore ${name} <id>`,
+  profile_in_use: (name) => `it is already up: ${remedies.endpoint(name)}`,
+  no_memory: (name) => `rooms status, then rooms down a room nothing uses, or rooms set ${name} memory=<less>`,
+  profile_newer: (name) => `rooms update && rooms up ${name}, or rooms snapshot list ${name}, then rooms snapshot restore ${name} <id>`,
+  health_timeout: (name) => `rooms logs ${name}, then rooms up ${name}`,
+  bad_name: () => "rooms init <name>, with lowercase letters, digits and dashes, starting with a letter",
+  room_exists: (name) => `rooms up ${name}`,
+  room_busy: () => remedies.again(),
+  stop_failed: (name) => `container system stop; container system start; rooms down ${name}`,
+  bad_args: () => "none: the call's arguments are wrong; fix the call",
+  bad_url: (name) => `rooms site add ${name} https://<site>/<a page only signed-in people see>`,
+  bad_pattern: (name, url) => `rooms site add ${name} ${url ?? "<https-url>"} --signed-out '<regex>'`,
+  room_up: (name) => `rooms down ${name}, then ${remedies.again()}`,
+  bad_checkpoint: (name) => `rooms snapshot list ${name}`,
+  checkpoint_exists: (name) => `rooms snapshot save ${name} <another-id>`,
+  checkpoint_missing: (name) => `rooms snapshot list ${name}`,
+  checkpoint_failed: () => "none: copying the profile failed; the message says why",
+  restore_failed: (name) => `none: the profile is as it was; rooms snapshot list ${name} shows the others`,
+  profile_entry: () => remedies.checkpoint_failed(),
+  profile_link: (name, [path = "<the link>", room = name] = []) => `rm ${path} && rooms up ${room} && rooms down ${room}`,
+  room_never_started: (name) => `rooms up ${name} && rooms down ${name}`,
+  same_room: (name) => `rooms signin ${name} --from room:<another room> <site>`,
+  bad_source: (name) => `rooms signin ${name} --from chrome|canary|room:<name>|<absolute profile path> <site>`,
+  source_profile_missing: (name, from) => from ? `rooms up ${from} && rooms down ${from}` : remedies.keychain_missing(name),
+  copy_failed: (name) => `none: nothing was copied; rooms signin ${name} <url> signs in in the room instead`,
+  cookie_schema: (name) => remedies.copy_failed(name),
+  cookie_value: (name) => remedies.copy_failed(name),
+  no_sites: (name) => `rooms signin ${name} --from chrome <site>, like github.com`,
+  bad_site: (name) => remedies.no_sites(name),
+  public_suffix: (name) => remedies.no_sites(name),
+  room_down: (name) => remedies.up(name),
+  viewer_failed: (name, log) => `rooms status ${name}, then ${remedies.again()}${log ? `; the viewer's log is ${log}` : ""}`,
+  update_failed: () => "rooms update",
+  build_failed: () => "none: rooms keeps the image it has, and rooms update tries the build again",
+  restart_failed: (name) => `the watcher retries at retryAt; rooms status ${name} --deep says why, and rooms up ${name} tries now`,
+  watch_failed: (name) => `rooms status ${name} --deep`,
+  token_required: (name) => remedies.endpoint(name),
+  browser_unreachable: (name) => `rooms status ${name}, then ${remedies.restart(name)}`,
+  no_guard: (name) => `rooms update && ${remedies.restart(name)}`,
+  cdp_unreachable: (name) => remedies.browser_unreachable(name),
+  cdp_closed: (name) => `reconnect with ${remedies.endpoint(name)} --ws (rooms rotate closes connections)`,
+  cdp_timeout: (name) => `rooms status ${name}, then ${remedies.again()}`,
+  cdp_error: () => "none: the browser refused the call; the message says why",
+  cdp_not_allowed: () => "none: rooms allows only the methods in cdp.mjs's CDP_ALLOWED",
 };
+// The next step for any error, by its code; an error with no known code gets the plain "none".
+export const remedyFor = (e, name = "<name>") => (Object.hasOwn(remedies, e?.code) ? remedies[e.code] : remedies.unexpected)(name, e?.extra);
 
 // A room's screen, window and viewer size, WxH: size=, else the window its device or flags set.
 export const roomSize = (room) => room.size ?? ((room.flags ?? []).map((f) => /^--window-size=(\d+),(\d+)$/.exec(f)).find(Boolean)?.slice(1).join("x")) ?? "1440x900";
@@ -80,7 +151,7 @@ export const SOURCE_PROFILES = {
 export function macKeychain(service, account, run = spawnSync) {
   const r = run("security", ["find-generic-password", "-w", "-s", service, ...(account ? ["-a", account] : [])], { encoding: "utf8", timeout: 120000, maxBuffer: 4096 });
   if (r.status === 44) fail("keychain_missing", `no Keychain item '${service}'${account ? ` for account '${account}'` : ""}; open that browser once so it creates it, then retry`);
-  if (r.status !== 0 || !r.stdout) fail("keychain_denied", `could not read ${service}; allow the Keychain request (choose Allow) and retry`);
+  if (r.status !== 0 || !r.stdout) fail("keychain_denied", `could not read ${service}: the Keychain request was denied or not answered`);
   return r.stdout.replace(/\r?\n$/, "");
 }
 
@@ -325,7 +396,7 @@ export function createRooms({
   function loadRaw() {
     if (!existsSync(file)) return { version: VERSION, rooms: {} };
     let reg;
-    try { reg = JSON.parse(readFileSync(file, "utf8")); } catch { fail("registry_corrupt", `${file} is not valid JSON; fix or move it, nothing was changed`); }
+    try { reg = JSON.parse(readFileSync(file, "utf8")); } catch { fail("registry_corrupt", `${file} is not valid JSON; nothing was changed`); }
     if (reg.version !== VERSION) fail("registry_version", `${file} has version ${reg.version}, this rooms knows ${VERSION}`);
     return reg;
   }
@@ -352,10 +423,10 @@ export function createRooms({
     if (!existsSync(pendingTokenFile)) return;
     let pending;
     try { pending = JSON.parse(readFileSync(pendingTokenFile, "utf8")); }
-    catch { fail("rotation_pending_corrupt", `${pendingTokenFile} is not valid JSON; nothing was changed`); }
-    if (!NAME.test(pending?.name ?? "") || !/^[0-9a-f]{48}$/.test(pending?.token ?? "")) fail("rotation_pending_corrupt", `${pendingTokenFile} has an invalid rotation; nothing was changed`);
+    catch { fail("rotation_pending_corrupt", `${pendingTokenFile} is not valid JSON; nothing was changed`, pendingTokenFile); }
+    if (!NAME.test(pending?.name ?? "") || !/^[0-9a-f]{48}$/.test(pending?.token ?? "")) fail("rotation_pending_corrupt", `${pendingTokenFile} has an invalid rotation; nothing was changed`, pendingTokenFile);
     const reg = loadRaw();
-    const room = reg.rooms[pending.name] ?? fail("rotation_pending_corrupt", `${pendingTokenFile} names a missing room; nothing was changed`);
+    const room = reg.rooms[pending.name] ?? fail("rotation_pending_corrupt", `${pendingTokenFile} names a missing room; nothing was changed`, pendingTokenFile);
     if (room.cdp.token !== pending.token) { room.cdp.token = pending.token; save(reg); }
     writeToken(pending.name, pending.token);
     rmSync(pendingTokenFile);
@@ -375,7 +446,7 @@ export function createRooms({
   }
   function get(name) {
     const r = load().rooms[name];
-    if (!r) fail("room_unknown", `no room '${name}'; rooms init ${name}`);
+    if (!r) fail("room_unknown", `no room '${name}'`);
     return r;
   }
   function freePort(reg) {
@@ -590,7 +661,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         heartbeatFailures.delete(name);
         const pending = readJson(restartFile(name));
         if (!pending) return { name, state: "down", failures: 0 };
-        if (now() < Date.parse(pending.retryAt)) return { name, state: "restart_failed", retryAt: pending.retryAt, error: pending.error };
+        if (now() < Date.parse(pending.retryAt)) return { name, state: "restart_failed", retryAt: pending.retryAt, error: pending.error, remedy: remedies.restart_failed(name) };
         return this.restart(name, pending);
       }
       let v;
@@ -684,7 +755,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
           const error = r.stderr.trim().split("\n").at(-1) || "build failed";
           if (!st.failing) notify?.("rooms", `couldn't build a new room image: ${error}. Rooms keep the one they have; rooms update tries again`);
           record({ failing: error });
-          return { state: "build_failed", error };
+          return { state: "build_failed", error, remedy: remedies.build_failed() };
         }
         const to = chromiumOf(candidate), from = runtime.imageInfo?.(image) ? chromiumOf(image) : null, made = recipe();
         if (version(to) && (!version(from) || newer(version(to), version(from)) || (st.recipe !== made && !newer(version(from), version(to))))) {
@@ -716,7 +787,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         writeFileSync(restartFile(name), JSON.stringify({ failures, retryAt, error: e.message }) + "\n", { mode: 0o600 });
         logEvent(name, "restart-failed", { failures, error: e.message });
         if (failures === 1) notify?.("rooms", `${name} could not restart: ${e.message}. Retrying; rooms status ${name} --deep says more`);
-        return { name, state: "restart_failed", retryAt, error: e.message };
+        return { name, state: "restart_failed", retryAt, error: e.message, remedy: remedies.restart_failed(name) };
       }
     },
 
@@ -826,7 +897,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     async status(name) {
       const room = get(name);
       const state = runtime.available() ? containers().get(containerName(name)) : undefined;
-      if (state !== "running") return { name, state: "down", profile: room.profile };
+      if (state !== "running") return { name, state: "down", profile: room.profile, remedy: remedies.up(name) };
       const watcher = readJson(watcherFile(name))?.pid;
       let v;
       // A browser that doesn't answer may be loading or short of memory, and can answer again.
@@ -848,7 +919,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       let origin;
       try { origin = new URL(url).origin; } catch { fail("bad_url", `'${url}' is not a URL`); }
       if (!origin.startsWith("https://")) fail("bad_url", `'${url}': sites must be https`);
-      try { new RegExp(signedOut); } catch { fail("bad_pattern", `'${signedOut}' is not a regular expression`); }
+      try { new RegExp(signedOut); } catch { fail("bad_pattern", `'${signedOut}' is not a regular expression`, url); }
       // check reads where the page lands, so a page anyone can open (a site's home) passes signed in
       // or out. Asked once, from the host, without cookies; a site that can't be reached isn't judged.
       let opensSignedOut = false;
@@ -960,7 +1031,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const roomProfile = join(room.profile, "Default");
       // The guest could have swapped any of these for a link; the host would then write elsewhere.
       for (const p of [roomProfile, join(roomProfile, "Network"), join(roomProfile, "Network", "Cookies"), join(roomProfile, "Cookies")]) {
-        try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't write through it. Remove it and start and stop the room once`); }
+        try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't write through it. Remove it and start and stop the room once`, [p]); }
         catch (e) { if (e instanceof RoomsError) throw e; }
       }
       if (!cookieFile(roomProfile)) fail("room_never_started", `room '${name}' has no Cookies database; start and stop it once`);
@@ -973,11 +1044,11 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       if (typeof sourceProfile !== "string" || !isAbsolute(sourceProfile)) fail("bad_source", "--from must be canary, chrome, room:<name>, or an absolute profile path");
       if (sourceRoom) {
         for (const p of [sourceProfile, join(sourceProfile, "Network"), join(sourceProfile, "Network", "Cookies"), join(sourceProfile, "Cookies")]) {
-          try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't read through it. Remove it and start and stop room '${sourceRoom}' once`); }
+          try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't read through it. Remove it and start and stop room '${sourceRoom}' once`, [p, sourceRoom]); }
           catch (e) { if (e instanceof RoomsError) throw e; }
         }
       }
-      if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}${sourceRoom ? `; start and stop room '${sourceRoom}' once` : ""}`);
+      if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}${sourceRoom ? `; start and stop room '${sourceRoom}' once` : ""}`, sourceRoom);
       const secret = sourceRoom ? null : keychain(alias?.[2] ?? "Chrome Safe Storage", alias?.[3] ?? "Chrome");
       if (!sourceRoom && (typeof secret !== "string" || !secret)) fail("keychain_denied", "the Chrome Safe Storage secret was not available");
       try {
@@ -1071,6 +1142,7 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     for (const c of d.checks ?? []) out(`  ${c.status === "pass" ? "pass" : c.status.toUpperCase()}  ${c.id}${c.detail ? `  (${c.detail})` : ""}${c.remedy ? `  -> ${c.remedy}` : ""}`);
   };
   const print = (x) => { if (json) out(JSON.stringify(x)); else for (const r of Array.isArray(x) ? x : [x]) out(line(r)); };
+  const usage = () => { out(json ? JSON.stringify({ ok: false, code: "usage", error: "unknown command or missing arguments", remedy: remedies.usage(), usage: USAGE }) : USAGE); return 2; };
   // Watch and drive the room in the default browser until Ctrl-C; with a URL, a sign-in sheet for it,
   // which returns by itself once the site is signed in. The user holds the shown tab meanwhile
   // (agents get tab_held), and the event log brackets it with handoff.started and handoff.ended.
@@ -1109,18 +1181,18 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
         const [, sub, room, url] = argv;
         if (sub === "add") { const s = await rooms.siteAdd(room, url, opt(argv, "--signed-out") ? { signedOut: opt(argv, "--signed-out") } : {}); print(s); return 0; }
         if (sub === "list") { print(await rooms.sites(room)); return 0; }
-        out(USAGE); return 2;
+        return usage();
       }
       case "set": {
         const settings = Object.fromEntries(argv.slice(2).map((kv) => { const i = kv.indexOf("="); return i > 0 ? [kv.slice(0, i), kv.slice(i + 1)] : [kv, undefined]; }));
-        if (!Object.keys(settings).length) { out(USAGE); return 2; }
+        if (!Object.keys(settings).length) return usage();
         print(await rooms.set(name, settings)); return 0;
       }
       case "flags": {
         const [, sub, room, ...flags] = argv;
         if (sub === "set") { print(await rooms.flagsSet(room, flags)); return 0; }
         if (sub === "list") { print(await rooms.flags(room)); return 0; }
-        out(USAGE); return 2;
+        return usage();
       }
       case "check": {
         const r = await rooms.check(name);
@@ -1149,7 +1221,7 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
       case "snapshot": {
         const [, sub, room, id] = argv;
         const call = { save: "checkpoint", list: "checkpoints", restore: "restore", delete: "prune" }[sub];
-        if (!call) { out(USAGE); return 2; }
+        if (!call) return usage();
         print(await (call === "checkpoints" ? rooms.checkpoints(room) : rooms[call](room, id))); return 0;
       }
       // Older names for snapshot save|list|restore|delete.
@@ -1161,7 +1233,7 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
       case "doctor": { const d = await rooms.doctor(name); report(d); return d.ok ? 0 : 1; }
       case "autostart": {
         const enabled = { on: true, off: false, "--remove": false, undefined: true }[argv[2]];
-        if (enabled === undefined) { out(USAGE); return 2; }
+        if (enabled === undefined) return usage();
         print(await rooms.autostart(name, enabled)); return 0;
       }
       case "watch": {
@@ -1179,12 +1251,12 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
             try {
               const u = await rooms.update();
               if (u.state === "promoted" || u.state === "build_failed") print(u);
-            } catch (e) { print({ name, state: "error", code: e.code ?? "update_failed", error: e.message }); }
+            } catch (e) { print({ name, state: "error", code: e.code ?? "update_failed", error: e.message, remedy: remedyFor({ code: "update_failed", ...e }, name) }); }
             try {
               const r = await rooms.heartbeat(name);
               if (r.state !== last || r.state === "restarted") print(r);
               last = r.state;
-            } catch (e) { print({ name, state: "error", code: e.code ?? "watch_failed", error: e.message }); last = "error"; }
+            } catch (e) { print({ name, state: "error", code: e.code ?? "watch_failed", error: e.message, remedy: remedyFor({ code: "watch_failed", ...e }, name) }); last = "error"; }
             if (!stopped) await new Promise((resolve) => {
               const done = () => { clearTimeout(timer); process.off("SIGINT", done); process.off("SIGTERM", done); resolve(); };
               const timer = setTimeout(done, 30000);
@@ -1242,15 +1314,17 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
         } finally { process.off("SIGINT", onSignal); }
       }
       case "endpoint": out(argv.includes("--ws") ? await browserWsUrl(rooms.endpoint(name)) : rooms.endpoint(name)); return 0;
-      default: out(USAGE); return 2;
+      case "help": out(USAGE); return 0;
+      default: return usage();
     }
   } catch (e) {
-    if (e instanceof RoomsError) {
-      if (json) out(JSON.stringify({ ok: false, code: e.code, error: e.message.slice(e.code.length + 2) }));
-      else console.error(e.message);
-      return 1;
-    }
-    throw e;
+    // The room the failed command named, so the remedy names it too.
+    const room = ["site", "flags", "snapshot"].includes(cmd) ? argv[2] : name;
+    const code = /^[a-z_]+$/.test(e?.code ?? "") ? e.code : "unexpected";
+    const message = String(e?.message ?? e).replace(`${code}: `, "");
+    if (json) out(JSON.stringify({ ok: false, code, error: message, remedy: remedyFor({ ...e, code }, room) }));
+    else console.error(`${code}: ${message}\n  -> ${remedyFor({ ...e, code }, room)}`);
+    return 1;
   }
 }
 
@@ -1268,12 +1342,12 @@ export function detachViewer(argv, { script = fileURLToPath(import.meta.url), ti
       settled = true; clearTimeout(timer); child.stdout.destroy(); child.unref();
       err ? reject(err) : resolve(url);
     };
-    const timer = setTimeout(() => finish(new RoomsError("viewer_failed", `the viewer didn't start in ${timeoutMs / 1000} s; see ${log}`)), timeoutMs);
+    const timer = setTimeout(() => finish(new RoomsError("viewer_failed", `the viewer didn't start in ${timeoutMs / 1000} s; see ${log}`, log)), timeoutMs);
     child.stdout.on("data", (d) => { buf += d; const m = /^(http:\/\/\S+)$/m.exec(buf); if (m) finish(null, m[1]); });
     child.on("exit", (code) => {
       let why = buf.trim();
       try { why = JSON.parse(why).error ?? why; } catch {}
-      finish(new RoomsError("viewer_failed", `the viewer stopped (exit ${code})${why ? `: ${why}` : ""}; see ${log}`));
+      finish(new RoomsError("viewer_failed", `the viewer stopped (exit ${code})${why ? `: ${why}` : ""}; see ${log}`, log));
     });
   });
 }

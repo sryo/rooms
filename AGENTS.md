@@ -41,6 +41,8 @@ Tools read `~/.rooms` directly. `test/contract.test.mjs` pins what they may rely
 - `run/registry.lock.sqlite` serializes registry edits. `run/token-pending.json` records a token rotation until both the registry and the mounted token match; the next registry read completes one interrupted by a crash.
 - `GET <port>/health` needs no token and answers `{ok, protocol}`. `GET <endpoint>/rooms/activity` answers `{idleMs}`, the time since a client last used the room. `GET <endpoint>/rooms/memory` answers `{totalMb, availableMb, ended, last, oomKills}`: the room's memory, how many tabs the guard ended, the last one (`{at, mb, availableMb}`), and how many processes the room's kernel ended; 404 on an image without the guard.
 - After `rooms rotate`, the room's open connections close; read the token again from `rooms.json` and reconnect.
+- The relay's errors (protocol 4) are JSON `{code, error, remedy}`: 401 `token_required` (also on a refused websocket upgrade), 502 `browser_unreachable`, 404 `no_guard`. The remedy names the room `<room>`, since the relay doesn't know its name.
+- Every CLI error is `{ok:false, code, error, remedy}` (text: the message, then `  -> remedy`). `remedies` in rooms.mjs holds the remedy for each code, the relay's included; `test/remedies.test.mjs` fails on a code without one. A remedy with no step an agent can take starts with `none:`.
 
 ## Internals
 

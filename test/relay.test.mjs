@@ -45,6 +45,7 @@ test("no token: 401, and nothing reaches Chrome", async () => {
   for (const path of ["/json/version", "/json/list", "/devtools/browser/abc", `/${"b".repeat(48)}/json/version`]) {
     const r = await fetch(s.base + path);
     assert.equal(r.status, 401, path);
+    assert.deepEqual(await r.json(), { code: "token_required", error: "the token is missing or no longer valid", remedy: "rooms endpoint <room>" }, path);
   }
   assert.equal(s.chrome.seen.length, 0);
   s.close();
@@ -99,6 +100,7 @@ test("websocket upgrade without the token is refused and Chrome never sees it", 
   const s = await setup();
   const { head } = await rawUpgrade(s.relay.port, "/devtools/page/T1");
   assert.match(head, /^HTTP\/1\.1 401/);
+  assert.match(head, /"code":"token_required".*"remedy":"rooms endpoint <room>"/s);
   assert.ok(!s.chrome.seen.some((x) => x.upgrade));
   s.close();
 });
@@ -138,7 +140,7 @@ test("/health needs no token and says only that the relay is up and which protoc
   try {
     const r = await fetch(`${s.base}/health`);
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { ok: true, protocol: 3 });
+    assert.deepEqual(await r.json(), { ok: true, protocol: 4 });
     assert.ok(!s.chrome.seen.some((x) => x.url.includes("health")));
   } finally { s.close(); }
 });
@@ -152,7 +154,8 @@ test("/rooms/memory needs the token and answers the guard's state from the relay
     const base = `http://127.0.0.1:${relay.port}`;
     assert.equal((await fetch(`${base}/rooms/memory`)).status, 401);
     assert.deepEqual(await (await fetch(`${base}/${TOKEN}/rooms/memory`)).json(), state);
-    assert.equal((await fetch(`http://127.0.0.1:${bare.port}/${TOKEN}/rooms/memory`)).status, 404);
+    const none = await fetch(`http://127.0.0.1:${bare.port}/${TOKEN}/rooms/memory`);
+    assert.deepEqual([none.status, (await none.json()).code], [404, "no_guard"]);
     assert.ok(!chrome.seen.some((x) => x.url.includes("memory")), "answered by the relay, not forwarded");
     assert.deepEqual(await (await fetch(`${base}/${TOKEN}/rooms/activity`)).json().then((a) => Object.keys(a)), ["idleMs"], "reading memory is not use");
   } finally { relay.close(); bare.close(); chrome.close(); }
@@ -178,4 +181,13 @@ test("with a token file, rewriting the file rotates the token: the old one stops
     assert.equal((await fetch(`${base}/${next}/json/version`)).status, 200);
     await closed;
   } finally { relay.close(); chrome.close(); }
+});
+
+test("a browser that doesn't answer is a 502 with a code and the command that restarts it", async () => {
+  const relay = await startRelay({ token: TOKEN, listenHost: "127.0.0.1", listenPort: 0, upstreamPort: 1 });
+  try {
+    const r = await fetch(`http://127.0.0.1:${relay.port}/${TOKEN}/json/version`);
+    const body = await r.json();
+    assert.deepEqual([r.status, body.code, body.remedy], [502, "browser_unreachable", "rooms status <room>, then rooms down <room> && rooms up <room>"]);
+  } finally { relay.close(); }
 });
