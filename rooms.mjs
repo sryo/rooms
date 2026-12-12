@@ -669,33 +669,33 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       if (v) {
         heartbeatFailures.delete(name);
         if (room.grow) await endedTabs(name);
-        // How long since a client last used the room; asked only when something would act on it.
-        let idle;
-        const quiet = async (ms) => {
-          if (idle === undefined) { idle = null; try { const res = await fetch(`${endpoint(name)}/rooms/activity`, { signal: AbortSignal.timeout(3000) }); if (res.ok) idle = (await res.json()).idleMs; } catch {} }
-          return idle > ms;
-        };
-        // Nor while the user is at the viewer. An agent mid-call keeps the room from being quiet.
-        const holder = () => {
-          let files = [];
-          try { files = readdirSync(join(controlDir(name), "viewing")); } catch {}
-          return files.some((f) => alive(readJson(join(controlDir(name), "viewing", f))?.pid)) ? "user" : undefined;
-        };
-        // A newer build of the image is taken up once nothing has used the room for an hour.
+        const up = { name, state: "up", browser: v.Browser, failures: 0 };
         const target = runtime.imageInfo?.(image)?.digest, runs = target && runtime.containerImage?.(containerName(name));
-        if (runs && runs !== target && readJson(updateFile(name))?.skip !== target && await quiet(UPDATE_QUIET_MS)) {
-          const heldBy = holder();
-          if (heldBy) return { name, state: "up", browser: v.Browser, failures: 0, heldBy };
-          return this.moveToImage(name, target);
-        }
-        // Its tabs come back at the next up.
+        const update = runs && runs !== target && readJson(updateFile(name))?.skip !== target;
         const limit = idleMs(room.idle ?? DEFAULT_IDLE);
-        if (limit && await quiet(limit)) {
-          const heldBy = holder();
-          if (heldBy) return { name, state: "up", browser: v.Browser, failures: 0, heldBy };
-          await this.down(name); logEvent(name, "idle-down", { idleMs: idle }); return { name, state: "stopped_idle", idleMs: idle };
-        }
-        return { name, state: "up", browser: v.Browser, failures: 0 };
+        if (!update && !limit) return up;
+        let idle;
+        try {
+          const res = await fetch(`${endpoint(name)}/rooms/activity`, { signal: AbortSignal.timeout(3000) });
+          if (res.ok) idle = (await res.json()).idleMs;
+        } catch { return up; }
+        if (!Number.isFinite(idle)) return up;
+        const move = update && idle > UPDATE_QUIET_MS;
+        if (!move && (!limit || idle <= limit)) return up;
+        // Neither an idle stop nor an image change may interrupt a viewer.
+        const dir = join(controlDir(name), "viewing");
+        try {
+          for (const file of readdirSync(dir)) {
+            if (!file.endsWith(".json")) continue;
+            const pid = readJson(join(dir, file))?.pid;
+            if (!Number.isInteger(pid) || pid <= 0) return { ...up, heldBy: "unknown" };
+            if (alive(pid)) return { ...up, heldBy: "user" };
+          }
+        } catch (e) { if (e.code !== "ENOENT") return { ...up, heldBy: "unknown" }; }
+        if (move) return this.moveToImage(name, target);
+        await this.down(name);
+        logEvent(name, "idle-down", { idleMs: idle });
+        return { name, state: "stopped_idle", idleMs: idle };
       }
       const failures = (heartbeatFailures.get(name) || 0) + 1;
       heartbeatFailures.set(name, failures);

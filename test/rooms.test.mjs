@@ -516,6 +516,8 @@ test("a room with no idle setting stops after an hour nothing has used it", asyn
   const rooms = createRooms({ home, runtime, fetch, sleep: async () => {}, physicalMemory: 64 * 2 ** 30, connect: async () => { throw new Error("no cdp"); } });
   await rooms.init("work");
   await rooms.up("work");
+  idleMs = "7200000";
+  assert.equal((await rooms.heartbeat("work")).state, "up", "a malformed activity report cannot authorize a stop");
   idleMs = 59 * 60000;
   assert.equal((await rooms.heartbeat("work")).state, "up");
   idleMs = 61 * 60000;
@@ -682,6 +684,11 @@ test("an idle room isn't stopped while the user has one of its tabs in the viewe
   await rooms.up("work");
   const release = await rooms.holdTab("work", "T1");
   assert.deepEqual([(await rooms.heartbeat("work")).state, (await rooms.heartbeat("work")).heldBy], ["up", "user"]);
+  const marker = join(home, "control", "work", "viewing", "T1.json");
+  const original = readFileSync(marker);
+  writeFileSync(marker, "{");
+  assert.equal((await rooms.heartbeat("work")).heldBy, "unknown", "an unreadable viewer mark cannot authorize a stop");
+  writeFileSync(marker, original);
   await release();
   assert.equal((await rooms.heartbeat("work")).state, "stopped_idle");
 });
