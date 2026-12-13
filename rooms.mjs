@@ -1156,23 +1156,29 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
     }
     const origin = signin ? new URL(signin).origin : undefined;
     const site = signin ? (await rooms.sites(name)).find((s) => s.origin === origin) : undefined;
-    let tab, release, ended = false, signedIn, abandoned;
-    const done = new Promise((r) => { signedIn = r; });
-    const left = new Promise((r) => { abandoned = r; });
-    const end = async (reason) => {
-      if (ended) return;
-      ended = true;
-      await release?.();
-      await rooms.logEvent(name, "handoff.ended", { tab, reason, ...(origin && { origin }) });
-    };
-    const v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: async () => { await end("signed_in"); signedIn(); }, onAbandoned: async () => { await end("abandoned"); abandoned(); }, log: (m) => console.error(m) });
-    tab = `room:${name}:${v.targetId}`;
-    release = await rooms.holdTab(name, v.targetId);
-    await rooms.logEvent(name, "handoff.started", { tab, reason: signin ? "signin" : "view", ...(origin && { origin }) });
-    out(v.url);
-    if (!noOpen) spawnSync("open", [v.url]);
-    try { if (await Promise.race([untilClosed(), left, done.then(() => "signed_in")]) === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`); }
-    finally { await end("closed"); await v.close(); }
+    // Protect startup before a tab exists. Only the first completion wins, even during startup.
+    const done = Promise.withResolvers();
+    let v, tab, reason, release = await rooms.holdTab(name, `starting-${randomBytes(6).toString("hex")}`);
+    const end = why => { reason ??= why; done.resolve(); };
+    try {
+      v = await viewer(name, { signin: signin ?? null, signedOut: site?.signedOut ?? DEFAULT_SIGNED_OUT, onSignedIn: () => end("signed_in"), onAbandoned: () => end("abandoned"), log: (m) => console.error(m) });
+      const starting = release;
+      release = await rooms.holdTab(name, v.targetId);
+      starting();
+      tab = `room:${name}:${v.targetId}`;
+      await rooms.logEvent(name, "handoff.started", { tab, reason: signin ? "signin" : "view", ...(origin && { origin }) });
+      if (!reason) {
+        out(v.url);
+        if (!noOpen) spawnSync("open", [v.url]);
+        untilClosed().then(() => end("closed"), done.reject);
+      }
+      await done.promise;
+    } finally {
+      release();
+      try { if (tab) await rooms.logEvent(name, "handoff.ended", { tab, reason: reason ?? "closed", ...(origin && { origin }) }); }
+      finally { await v?.close(); }
+    }
+    if (reason === "signed_in") console.error(`Signed in to ${origin}; the sign-in sheet closed.`);
     return 0;
   }
   try {

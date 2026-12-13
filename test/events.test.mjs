@@ -192,3 +192,50 @@ test("a viewer whose page nobody has open ends by itself and gives the tab back"
   assert.equal(viewing(home, "T3"), null);
   assert.equal((await rooms.events("work")).at(-1).reason, "abandoned");
 });
+
+for (const fails of [false, true]) test("heartbeat respects a starting viewer and releases it after " + (fails ? "failure" : "close"), async () => {
+  const fetch = async url => ({ ok: true, json: async () => url.endsWith("/rooms/activity") ? { idleMs: 7200000 } : { Browser: "Chromium/150.0" } });
+  const rooms = createRooms({ home: tmpHome(), runtime: fakeRuntime(), fetch, sleep: async () => {}, physicalMemory: 64 * 2 ** 30, connect: async () => { throw new Error("no cdp"); } });
+  await rooms.init("work");
+  await rooms.up("work");
+  let during;
+  const viewer = async () => {
+    during = await rooms.heartbeat("work");
+    if (fails) throw new Error("viewer startup failed");
+    return { url: "u", targetId: "T4", close() {} };
+  };
+  const code = await main(["view", "work", "--no-open"], rooms, () => {}, { tty: false, viewer, untilClosed: async () => {} });
+  assert.equal(during.heldBy, "user");
+  assert.equal(code === 0, !fails);
+  assert.equal((await rooms.heartbeat("work")).state, "stopped_idle");
+});
+
+test("a viewer whose tab cannot be marked closes and releases its startup hold", async () => {
+  const { rooms, home } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  const hold = rooms.holdTab;
+  rooms.holdTab = async (name, id) => {
+    if (id === "T4") throw new Error("mark failed");
+    return hold(name, id);
+  };
+  let closed = false;
+  const viewer = async () => ({ url: "u", targetId: "T4", close() { closed = true; } });
+  const code = await main(["view", "work", "--no-open"], rooms, () => {}, { tty: false, viewer });
+  assert.notEqual(code, 0);
+  assert.ok(closed);
+  assert.equal(viewing(home, "T4"), null);
+});
+
+test("abandonment before the viewer returns releases the tab and logs the handoff in order", async () => {
+  const { rooms, home } = make();
+  await rooms.init("work");
+  await rooms.up("work");
+  const viewer = async (_, opts) => {
+    await opts.onAbandoned();
+    return { url: "u", targetId: "T4", close() {} };
+  };
+  await main(["view", "work", "--no-open"], rooms, () => {}, { tty: false, viewer, untilClosed: async () => {} });
+  assert.equal(viewing(home, "T4"), null);
+  assert.deepEqual((await rooms.events("work")).slice(-2).map(e => e.event), ["handoff.started", "handoff.ended"]);
+});
