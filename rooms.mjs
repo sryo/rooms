@@ -475,12 +475,12 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     if (!existsSync(room.profile)) fail("profile_missing", `${room.profile} is gone; restore it, or rooms init a new room (it starts signed out)`);
     if (!runtime.available()) fail("runtime_missing", "Apple's `container` CLI isn't installed or isn't running (brew install container; container system start)");
     const cname = containerName(name);
-    const state = containers().get(cname);
+    const listed = containers(), state = listed.get(cname);
     if (state === "running") fail("profile_in_use", `${cname} is already running on ${room.profile}`);
     // A room holds the memory it has touched until it stops (the VM gives none back), so a new one
     // is refused rather than let the rooms together crowd out the Mac.
     const all = load().rooms, size = (r) => r?.memory ?? memory;
-    const running = [...containers()].filter(([id, s]) => id.startsWith("rooms-") && s === "running").map(([id]) => all[id.slice(6)]);
+    const running = [...listed].filter(([id, s]) => id.startsWith("rooms-") && s === "running").map(([id]) => all[id.slice(6)]);
     const used = running.reduce((n, r) => n + mebibytes(size(r)), 0);
     if ((used + mebibytes(size(room))) * 1048576 > 0.8 * physicalMemory) fail("no_memory", `${running.length} rooms are up using ${Math.round(used / 1024)} GB; ${name} needs ${size(room)} more, past 80% of this Mac's ${Math.round(physicalMemory / 2 ** 30)} GB; rooms up: ${running.map((r) => r?.name).filter(Boolean).join(", ")}`, running.map((r) => r?.name).filter(Boolean));
     // An older Chromium wipes a newer profile's cookie jar (Linux has no downgrade guard), so a room
