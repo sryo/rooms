@@ -382,7 +382,7 @@ export function createRooms({
     const known = join(home, "run", "image-versions.json"), versions = readJson(known) ?? {};
     if (digest && version(versions[digest])) return versions[digest];
     const v = runtime.imageVersion(tag);
-    if (digest && version(v)) { mkdirSync(join(home, "run"), { recursive: true, mode: 0o700 }); writeFileSync(known, JSON.stringify({ ...versions, [digest]: v }) + "\n", { mode: 0o600 }); }
+    if (digest && version(v)) writeJson(known, { ...versions, [digest]: v });
     return v;
   }
   // What the image is made from, so a change to rooms' own image files is built in too.
@@ -409,11 +409,16 @@ export function createRooms({
     }
     return loadRaw();
   }
+  // Whole or not at all: a reader, the guest included, never sees half a file.
+  function writeWhole(path, text) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, text, { mode: 0o600 });
+    renameSync(tmp, path);
+  }
+  const writeJson = (path, x) => writeWhole(path, JSON.stringify(x) + "\n");
   function save(reg) {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(reg, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, file);
+    writeWhole(file, JSON.stringify(reg, null, 2) + "\n");
     chmodSync(file, 0o600);
   }
   // A rotation is two file swaps. A journal makes either interrupted swap finish on the next
@@ -431,13 +436,7 @@ export function createRooms({
     writeToken(pending.name, pending.token);
     rmSync(pendingTokenFile);
   }
-  function writeToken(name, token) {
-    const control = controlDir(name);
-    mkdirSync(control, { recursive: true, mode: 0o700 });
-    const tmp = join(control, `token.${process.pid}.tmp`);
-    writeFileSync(tmp, token + "\n", { mode: 0o600 });
-    renameSync(tmp, join(control, "token"));
-  }
+  const writeToken = (name, token) => writeWhole(join(controlDir(name), "token"), token + "\n");
   async function withRegistryLock(fn) {
     const lock = await acquireFileLock(join(home, "run", "registry.lock.sqlite"), { waitMs: 10000 });
     if (!lock) fail("registry_busy", "another rooms process is changing the registry; retry");
@@ -612,8 +611,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const ended = state === "running" && room.grow ? await endedTabs(name) : 0;
       if (state === "running") {
         // Tell the guest supervisor that Browser.close is deliberate before sending it.
-        mkdirSync(controlDir(name), { recursive: true, mode: 0o700 });
-        writeFileSync(stopFile(name), "", { mode: 0o600 });
+        writeWhole(stopFile(name), "");
         // Chromium writes cookies to disk lazily (~30 s); a clean Browser.close flushes them, so a
         // sign-in made just before `down` survives. Best effort: the stop below still runs.
         // A browser that doesn't answer its health check (a guest out of memory) can't be closed
@@ -729,8 +727,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       }
       await this.down(name);
       await this.restore(name, id);
-      mkdirSync(controlDir(name), { recursive: true, mode: 0o700 });
-      writeFileSync(updateFile(name), JSON.stringify({ skip: target }) + "\n", { mode: 0o600 });
+      writeJson(updateFile(name), { skip: target });
       logEvent(name, "update-rolled-back", { image: target, problem });
       notify?.("rooms", `${name} stayed on its previous build: the new one ${problem}`);
       const previous = imageTag("previous");
@@ -783,8 +780,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       } catch (e) {
         const failures = (pending?.failures ?? 0) + 1;
         const retryAt = new Date(now() + Math.min(30, 2 ** (failures - 1)) * 60000).toISOString();
-        mkdirSync(controlDir(name), { recursive: true, mode: 0o700 });
-        writeFileSync(restartFile(name), JSON.stringify({ failures, retryAt, error: e.message }) + "\n", { mode: 0o600 });
+        writeJson(restartFile(name), { failures, retryAt, error: e.message });
         logEvent(name, "restart-failed", { failures, error: e.message });
         if (failures === 1) notify?.("rooms", `${name} could not restart: ${e.message}. Retrying; rooms status ${name} --deep says more`);
         return { name, state: "restart_failed", retryAt, error: e.message, remedy: remedies.restart_failed(name) };
@@ -843,9 +839,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     async holdTab(name, targetId, pid = process.pid) {
       get(name);
       const path = viewingFile(name, targetId), mark = { pid, since: new Date().toISOString(), id: randomBytes(6).toString("hex") };
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(`${path}.${mark.id}.tmp`, JSON.stringify(mark), { mode: 0o600 });
-      renameSync(`${path}.${mark.id}.tmp`, path);
+      writeJson(path, mark);
       return () => { if (readJson(path)?.id === mark.id) rmSync(path, { force: true }); };
     },
 
@@ -857,9 +851,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         const reg = load();
         reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`);
         const next = randomBytes(24).toString("hex");
-        const tmp = `${pendingTokenFile}.${process.pid}.tmp`;
-        writeFileSync(tmp, JSON.stringify({ name, token: next }) + "\n", { mode: 0o600 });
-        renameSync(tmp, pendingTokenFile);
+        writeJson(pendingTokenFile, { name, token: next });
         recoverTokenRotation();
         logEvent(name, "token-rotated", {});
         return { name, rotated: true };
@@ -875,8 +867,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const held = readJson(watcherFile(name))?.pid;
       if (!lock) return { claimed: false, pid: held };
       try {
-        mkdirSync(controlDir(name), { recursive: true, mode: 0o700 });
-        writeFileSync(watcherFile(name), JSON.stringify({ pid, since: new Date().toISOString() }) + "\n", { mode: 0o600 });
+        writeJson(watcherFile(name), { pid, since: new Date().toISOString() });
       } catch (e) { lock.release(); throw e; }
       watcherLocks.set(name, { pid, lock });
       return { claimed: true, pid };
