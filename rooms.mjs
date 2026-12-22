@@ -270,7 +270,7 @@ async function checkSite(cdp, s, { loadMs, settleReads, sleep }) {
     const why = loc.origin !== s.origin ? "other_origin" : new RegExp(s.signedOut, "i").test(u.pathname + u.search) ? "login_path" : loc.pw ? "password_field" : null;
     // When the site's longest-lived cookie runs out: a session there can't outlast it.
     let expires = null;
-    try { expires = await cdp.cookieExpiry(s.origin, sessionId); } catch {}
+    if (!why) try { expires = await cdp.cookieExpiry(s.origin, sessionId); } catch {}
     return { origin: s.origin, signedIn: !why, landed: loc.href, expires, ...(why && { why }) };
   } finally {
     await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
