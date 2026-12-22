@@ -1017,11 +1017,13 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const room = get(name);
       if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} before signin --from`);
       const roomProfile = join(room.profile, "Default");
-      // The guest could have swapped any of these for a link; the host would then write elsewhere.
-      for (const p of [roomProfile, join(roomProfile, "Network"), join(roomProfile, "Network", "Cookies"), join(roomProfile, "Cookies")]) {
-        try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't write through it. Remove it and start and stop the room once`, [p]); }
-        catch (e) { if (e instanceof RoomsError) throw e; }
-      }
+      // The guest could have swapped any of these for a link; the host would then read or write elsewhere.
+      const refuseLinks = (profile, use, which, extra) => {
+        for (const p of [profile, join(profile, "Network"), join(profile, "Network", "Cookies"), join(profile, "Cookies")]) {
+          if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't ${use} through it. Remove it and start and stop ${which} once`, [p, ...extra]);
+        }
+      };
+      refuseLinks(roomProfile, "write", "the room", []);
       if (!cookieFile(roomProfile)) fail("room_never_started", `room '${name}' has no Cookies database; start and stop it once`);
       // room:<name>: another room, which may be up (its database is read through a snapshot). Its
       // cookies use the room Chromium's fixed key, so no Keychain; its guest could have made links.
@@ -1030,12 +1032,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const alias = SOURCE_PROFILES[from];
       const sourceProfile = sourceRoom ? join(get(sourceRoom).profile, "Default") : alias ? join(homedir(), "Library", "Application Support", alias[0], alias[1], "Default") : from;
       if (typeof sourceProfile !== "string" || !isAbsolute(sourceProfile)) fail("bad_source", "--from must be canary, chrome, room:<name>, or an absolute profile path");
-      if (sourceRoom) {
-        for (const p of [sourceProfile, join(sourceProfile, "Network"), join(sourceProfile, "Network", "Cookies"), join(sourceProfile, "Cookies")]) {
-          try { if (lstatSync(p).isSymbolicLink()) fail("profile_link", `${p} is a link; rooms won't read through it. Remove it and start and stop room '${sourceRoom}' once`, [p, sourceRoom]); }
-          catch (e) { if (e instanceof RoomsError) throw e; }
-        }
-      }
+      if (sourceRoom) refuseLinks(sourceProfile, "read", `room '${sourceRoom}'`, [sourceRoom]);
       if (!cookieFile(sourceProfile)) fail("source_profile_missing", `no Cookies database in ${sourceProfile}${sourceRoom ? `; start and stop room '${sourceRoom}' once` : ""}`, sourceRoom);
       const secret = sourceRoom ? null : keychain(alias?.[2] ?? "Chrome Safe Storage", alias?.[3] ?? "Chrome");
       if (!sourceRoom && (typeof secret !== "string" || !secret)) fail("keychain_denied", "the Chrome Safe Storage secret was not available");
