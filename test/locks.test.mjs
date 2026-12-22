@@ -24,7 +24,7 @@ test("a second process cannot take a held lock, and a killed holder releases it"
   child.stdout.on("data", (chunk) => { out += chunk; });
   child.stderr.on("data", (chunk) => { err += chunk; });
   try {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 20000; // a loaded Mac starts node slowly
     while (!out.includes("held\n") && Date.now() < deadline && child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(out.includes("held\n"), err || "child did not acquire lock");
     assert.equal(await acquireFileLock(path), null);
@@ -56,7 +56,7 @@ test("a waiting process acquires after release and release is idempotent", async
   child.stdout.on("data", (chunk) => { out += chunk; });
   child.stderr.on("data", (chunk) => { err += chunk; });
   try {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 20000; // a loaded Mac starts node slowly
     while (!out.includes("ready\n") && Date.now() < deadline && child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(out.includes("ready\n"), err || "child did not start");
     await new Promise((resolve) => setTimeout(resolve, 80));

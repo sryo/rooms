@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// rooms' bench: what starting a room and checking its sites cost, counted with the test fakes (no container,
+// rooms' bench: what starting a room, checking its sites and listing three rooms cost, counted with the test fakes (no container,
 // no browser), and the lines of code. Writes a run in fium's format (RULES.md K2) and prints its path last.
 //   node bench/run.mjs [out.json]     default: ~/.fium/runs/rooms/<commit>[-dirty].json
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -36,6 +36,10 @@ const upExec = runtime.calls.length - n;
 n = chrome.log.length;
 await rooms.check("bench");
 const checkCdp = chrome.log.length - n;
+for (const name of ["second", "third"]) await rooms.init(name);
+n = runtime.calls.length;
+await rooms.list();
+const listExec = runtime.calls.length - n;
 
 // Non-blank lines of the code rooms runs, wherever it moves: everything but tests, the bench and docs.
 const code = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -47,7 +51,7 @@ const git = (...a) => { const r = spawnSync("git", ["-C", ROOT, ...a], { encodin
 const commit = git("rev-parse", "HEAD");
 const dirty = commit ? git("status", "--porcelain") !== "" : false;
 const m = (kind, x) => ({ dir: "lower", kind, samples: [x] });
-const run = { commit, dirty, metrics: { "up exec calls": m("count", upExec), "check cdp calls": m("count", checkCdp), loc: m("loc", loc) } };
+const run = { commit, dirty, metrics: { "up exec calls": m("count", upExec), "check cdp calls": m("count", checkCdp), "list exec calls": m("count", listExec), loc: m("loc", loc) } };
 
 const runs = join(process.env.FIUM_HOME || join(homedir(), ".fium"), "runs", "rooms");
 const out = process.argv[2] ?? join(runs, `${(commit ?? "unstamped").slice(0, 12)}${dirty ? "-dirty" : ""}.json`);

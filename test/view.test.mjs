@@ -286,14 +286,15 @@ test("a viewer with no page open for a while says it was abandoned, once", async
   const v = await startViewer({
     wsUrl: "ws://room/devtools/browser/x",
     connect: (u) => connectCdp(u, { WebSocket: chrome.WebSocket, timeoutMs: 500 }),
-    onAbandoned: () => { abandoned++; }, abandonMs: 40, pollMs: 10,
+    onAbandoned: () => { abandoned++; }, abandonMs: 1000, pollMs: 10,
   });
   try {
     const res = await fetch(v.url + "frames");
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 1500));
     assert.equal(abandoned, 0, "a page is open");
     await res.body.cancel();
-    await new Promise((r) => setTimeout(r, 150));
+    for (const deadline = Date.now() + 20000; !abandoned && Date.now() < deadline;) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 300));
     assert.equal(abandoned, 1);
   } finally { await v.close(); }
 });

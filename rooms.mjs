@@ -889,9 +889,9 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       return { name, enabled: true, path };
     },
 
-    async status(name) {
+    async status(name, listed = runtime.available() ? containers() : new Map()) {
       const room = get(name);
-      const state = runtime.available() ? containers().get(containerName(name)) : undefined;
+      const state = listed.get(containerName(name));
       if (state !== "running") return { name, state: "down", profile: room.profile, remedy: remedies.up(name) };
       const watcher = readJson(watcherFile(name))?.pid;
       let v;
@@ -1069,7 +1069,8 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     },
 
     async list() {
-      return Promise.all(Object.keys(load().rooms).sort().map((n) => this.status(n)));
+      const listed = runtime.available() ? containers() : new Map();
+      return Promise.all(Object.keys(load().rooms).sort().map((n) => this.status(n, listed)));
     },
   };
 }
