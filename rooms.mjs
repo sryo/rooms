@@ -361,6 +361,7 @@ export function createRooms({
   const controlDir = (name) => join(home, "control", name);
   const stopFile = (name) => join(controlDir(name), "stop");
   const eventsFile = (name) => join(controlDir(name), "events.jsonl");
+  const needsDown = (name, when) => { if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} ${when}`); };
   const logEvent = (name, event, fields) => { mkdirSync(controlDir(name), { recursive: true, mode: 0o700 }); appendEvent(eventsFile(name), event, fields); };
   // Who started the room and when; removed by down. watcher.json: the watch process keeping it up.
   const ownerFile = (name) => join(controlDir(name), "owner.json");
@@ -440,6 +441,12 @@ export function createRooms({
     try { recoverTokenRotation(); return await fn(); }
     finally { lock.release(); }
   }
+  // Changes one room's registry entry; nothing is saved when fn throws.
+  const editRoom = (name, fn) => withRegistryLock(() => {
+    const reg = load(), out = fn(reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`));
+    save(reg);
+    return out;
+  });
   function get(name) {
     const r = load().rooms[name];
     if (!r) fail("room_unknown", `no room '${name}'`);
@@ -912,14 +919,11 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       // or out. Asked once, from the host, without cookies; a site that can't be reached isn't judged.
       let opensSignedOut = false;
       try { const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) }); opensSignedOut = r.status >= 200 && r.status < 300; } catch {}
-      const sites = await withRegistryLock(() => {
-        const reg = load();
-        const room = reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`);
+      const sites = await editRoom(name, (room) => {
         room.sites ??= [];
         const existing = room.sites.find((s) => s.origin === origin);
         if (existing) Object.assign(existing, { url, signedOut });
         else room.sites.push({ origin, url, signedOut });
-        save(reg);
         return room.sites;
       });
       if (!opensSignedOut) return sites;
@@ -930,13 +934,10 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
 
     async flagsSet(name, flags) {
       chromeFlags(flags);
-      if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} before changing flags`);
-      return withRegistryLock(() => {
-        const reg = load();
-        const room = reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`);
+      needsDown(name, "before changing flags");
+      return editRoom(name, (room) => {
         room.flags = flags;
         delete room.device; delete room.size; // custom flags replace a device preset and a size
-        save(reg);
         return flags;
       });
     },
@@ -961,23 +962,20 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         known[k](v);
       }
       get(name);
-      if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} before changing its settings`);
-      return withRegistryLock(() => {
-        const reg = load();
-        const room = reg.rooms[name] ?? fail("room_unknown", `no room '${name}'`);
+      needsDown(name, "before changing its settings");
+      return editRoom(name, (room) => {
         Object.assign(room, settings);
         if (room.grow === "off") delete room.grow;
         if (room.grow && mebibytes(room.grow) < mebibytes(room.memory ?? memory)) fail("bad_grow", `grow '${room.grow}' is the most the room may grow to, so it can't be under its memory (${room.memory ?? memory})`);
         if (settings.device) { room.flags = DEVICES[settings.device]; if (!settings.size) delete room.size; }
         if (settings.size) room.flags = [...(room.flags ?? []).filter((f) => !f.startsWith("--window-size=")), `--window-size=${settings.size.replace("x", ",")}`];
-        save(reg);
         return { name, ...Object.fromEntries(Object.keys(known).filter((k) => room[k] !== undefined).map((k) => [k, room[k]])) };
       });
     },
 
     async checkpoint(name, id = `cp-${Date.now().toString(36)}`) {
       const room = get(name);
-      if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} first`);
+      needsDown(name, "first");
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) fail("bad_checkpoint", "checkpoint names use lowercase letters, digits and dashes");
       if (!existsSync(room.profile)) fail("profile_missing", `room '${name}' profile is missing`);
       try { checkpointProfile(room.profile, join(home, "checkpoints", name, id), cloneFile); }
@@ -993,7 +991,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     },
     async restore(name, id) {
       const room = get(name);
-      if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} first`);
+      needsDown(name, "first");
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(id)) fail("bad_checkpoint", "name a checkpoint to restore");
       let previous;
       try { previous = restoreProfile(room.profile, join(home, "checkpoints", name, id), join(home, "replaced", name), cloneFile); }
@@ -1015,7 +1013,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       try { selected = siteNames(sites); }
       catch (e) { const [code, message] = String(e.message).split(": "); fail(code, message); }
       const room = get(name);
-      if (containers().get(containerName(name)) === "running") fail("room_up", `room '${name}' is up; rooms down ${name} before signin --from`);
+      needsDown(name, "before signin --from");
       const roomProfile = join(room.profile, "Default");
       // The guest could have swapped any of these for a link; the host would then read or write elsewhere.
       const refuseLinks = (profile, use, which, extra) => {
