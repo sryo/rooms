@@ -239,10 +239,7 @@ function idleMs(idle) {
   return Number(m[1]) * (m[2] === "h" ? 3600000 : 60000);
 }
 const sizeOf = (mib) => mib % 1024 === 0 ? `${mib / 1024}G` : `${mib}M`;
-function sharedMemory(memory) {
-  const half = Math.min(2048, Math.floor(mebibytes(memory) / 2));
-  return half % 1024 === 0 ? `${half / 1024}G` : `${half}M`;
-}
+const sharedMemory = (memory) => sizeOf(Math.min(2048, Math.floor(mebibytes(memory) / 2)));
 
 // Opens blank, then navigates, so the first "complete" read can't be the blank page; then waits
 // until the URL holds still across reads, which catches a script redirect to /login. A read that
