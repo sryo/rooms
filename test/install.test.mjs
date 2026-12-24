@@ -54,7 +54,7 @@ function sandbox({ brew = true, container = false } = {}) {
 
 const darwin = process.platform === "darwin";
 
-test("a first run installs container, starts it, builds the image, stops the builder and links the CLI, in that order", { skip: !darwin }, () => {
+test("a first run installs container, starts it, builds the image, deletes the builder and links the CLI, in that order", { skip: !darwin }, () => {
   const { run, dir } = sandbox();
   const r = run();
   assert.equal(r.code, 0, r.out);
@@ -63,7 +63,7 @@ test("a first run installs container, starts it, builds the image, stops the bui
     "container system start",
     "container image inspect rooms-chrome:latest",
     "container build --no-cache -t rooms-chrome:latest -f image/Dockerfile .",
-    "container builder stop",
+    "container builder delete --force",
     `npm link (in ${dir})`,
   ]);
   assert.ok(existsSync(join(dir, ".git")) && existsSync(join(dir, "rooms.mjs")), "cloned into ROOMS_DIR's default");
@@ -83,7 +83,7 @@ test("a second run pulls instead of cloning and skips the build; ROOMS_REBUILD=1
   const rebuild = run({ ROOMS_REBUILD: "1" });
   assert.equal(rebuild.code, 0, rebuild.out);
   assert.ok(rebuild.calls.includes("container build --no-cache -t rooms-chrome:latest -f image/Dockerfile ."));
-  assert.ok(rebuild.calls.includes("container builder stop"));
+  assert.ok(rebuild.calls.includes("container builder delete --force"));
 });
 
 test("ROOMS_DIR moves the checkout; with no container and no brew it stops and says how to get container", { skip: !darwin }, () => {

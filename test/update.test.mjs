@@ -14,7 +14,7 @@ function imageRuntime(version = "156.0.8078.73") {
   let builds = 0;
   rt.images = images;
   rt.next = { version, fails: false };
-  rt.stops = 0;
+  rt.deletes = 0;
   rt.exec = (argv) => { const r = exec(argv); if (argv[0] === "run" && r.code === 0) ran.set(argv[argv.indexOf("--name") + 1], images.get(argv.at(-1))?.digest); return r; };
   rt.imageInfo = (tag) => (images.has(tag) ? { digest: images.get(tag).digest, built: "2026-11-01T00:00:00Z" } : null);
   rt.imageVersion = (tag) => images.get(tag).version;
@@ -22,7 +22,7 @@ function imageRuntime(version = "156.0.8078.73") {
   rt.build = (tag) => { builds++; if (rt.next.fails) return { code: 1, stderr: "apt failed" }; images.set(tag, { digest: `sha256:b${builds}`, version: rt.next.version }); return { code: 0, stderr: "" }; };
   rt.tag = (from, to) => images.set(to, images.get(from));
   rt.removeImage = (tag) => images.delete(tag);
-  rt.builderStop = () => { rt.stops++; };
+  rt.builderDelete = () => { rt.deletes++; };
   rt.builds = () => builds;
   return rt;
 }
@@ -62,17 +62,41 @@ test("update builds at most once a day and promotes a build when its Chromium or
   assert.equal((await rooms.update()).state, "promoted", "the image's own files changed");
   assert.notEqual(runtime.images.get("rooms-chrome:latest").digest, before.digest);
   assert.equal(runtime.builds(), 4);
-  assert.equal(runtime.stops, 4, "the builder VM is stopped after every build");
+  assert.equal(runtime.deletes, 4, "the builder is deleted after every build: it keeps every layer it ever built");
 });
 
-test("a failed build leaves latest alone, stops the builder, and tells the user once", async () => {
+test("a day with no newer Chromium and the same image files builds nothing; rooms update and an unknown answer still build", async () => {
+  const { runtime, rooms, advance, ctx } = setup();
+  let newest = "156.0.8078.73";
+  runtime.newestChromium = () => newest;
+  assert.equal((await rooms.update()).state, "promoted", "never built from these files");
+  advance(DAY_MS);
+  assert.deepEqual(await rooms.update(), { state: "current", version: "156.0.8078.73" });
+  assert.equal((await rooms.update()).state, "not_due", "the look counts as the day's");
+  assert.equal(runtime.builds(), 1);
+  await rooms.update({ force: true });
+  assert.equal(runtime.builds(), 2);
+  advance(DAY_MS);
+  newest = null;
+  await rooms.update();
+  assert.equal(runtime.builds(), 3, "an index that can't be read is no proof");
+  advance(DAY_MS);
+  newest = runtime.next.version = "156.0.8078.80";
+  assert.equal((await rooms.update()).to, "156.0.8078.80");
+  advance(DAY_MS);
+  writeFileSync(join(ctx, "image", "entrypoint.sh"), "changed\n");
+  await rooms.update();
+  assert.equal(runtime.builds(), 5, "changed image files are built in");
+});
+
+test("a failed build leaves latest alone, deletes the builder, and tells the user once", async () => {
   const { runtime, rooms, notes, advance } = setup();
   runtime.next.fails = true;
   assert.equal((await rooms.update()).state, "build_failed");
   advance(DAY_MS);
   await rooms.update();
   assert.equal(runtime.images.get("rooms-chrome:latest").digest, "sha256:v1");
-  assert.equal(runtime.stops, 2);
+  assert.equal(runtime.deletes, 2);
   assert.equal(notes.length, 1);
   assert.match(notes[0], /apt failed/);
   runtime.next.fails = false;

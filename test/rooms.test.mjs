@@ -525,6 +525,40 @@ test("a room with no idle setting stops after an hour nothing has used it", asyn
   assert.equal((await rooms.status("work")).state, "down");
 });
 
+// Rooms with no watcher of their own: `used` maps a room's port to how long nothing has used it.
+async function unwatched({ physicalMemory = 64 } = {}) {
+  const used = {}, home = tmpHome(), runtime = fakeRuntime();
+  const fetch = async (url) => ({ ok: true, status: 200, json: async () => (url.endsWith("/rooms/activity") ? { idleMs: used[new URL(url).port] ?? 0 } : { Browser: "Chromium/150.0" }) });
+  const rooms = createRooms({ home, runtime, fetch, sleep: async () => {}, portBase: 9300, physicalMemory: physicalMemory * 2 ** 30, connect: async () => { throw new Error("no cdp"); } });
+  for (const n of ["fresh", "kept", "stale", "seen", "watched"]) used[n] = (await rooms.init(n)).cdp.port;
+  const idle = (name, ms) => { used[used[name]] = ms; };
+  const upNow = async () => (await rooms.list()).filter((r) => r.state === "up").map((r) => r.name);
+  return { home, runtime, rooms, idle, upNow };
+}
+
+test("stopIdle stops only the rooms unused past their limit that no watcher or viewer has and idle=off doesn't keep", async () => {
+  const { home, rooms, idle, upNow } = await unwatched();
+  await rooms.set("kept", { idle: "off" });
+  for (const n of ["fresh", "kept", "stale", "seen", "watched"]) { await rooms.up(n); idle(n, 2 * 3600000); }
+  idle("fresh", 59 * 60000);
+  await rooms.holdTab("seen", "T1");
+  await rooms.claimWatch("watched");
+  assert.deepEqual((await rooms.stopIdle()).map((r) => r.name), ["stale"]);
+  assert.deepEqual(await upNow(), ["fresh", "kept", "seen", "watched"]);
+  assert.ok((await rooms.events("stale")).some((e) => e.event === "idle-down"));
+  assert.ok(existsSync(join(home, "control", "stale", "stop")), "a deliberate stop: autostart won't bring it back");
+});
+
+test("an up with no memory left stops rooms unused past their limit first, and is refused only when every room is in use", async () => {
+  const { rooms, idle, upNow } = await unwatched({ physicalMemory: 8 }); // 80% holds two 3G rooms
+  await rooms.up("fresh");
+  await rooms.up("stale");
+  assert.equal(await code(() => rooms.up("seen")), "no_memory");
+  idle("stale", 61 * 60000);
+  assert.equal((await rooms.up("seen")).state, "up");
+  assert.deepEqual(await upNow(), ["fresh", "seen"]);
+});
+
 test("set device=phone gives the room a phone's flags and device=desktop clears them; custom flags replace the preset", async () => {
   const { rooms } = make();
   await rooms.init("m");

@@ -1,5 +1,5 @@
 # rooms-chrome: just enough Linux to run one Chromium for a room.
-# Build:  container build --no-cache -t rooms-chrome:latest -f image/Dockerfile .; container builder stop
+# Build:  container build --no-cache -t rooms-chrome:latest -f image/Dockerfile .; container builder delete --force
 FROM debian:trixie-slim
 
 # Chromium's SwiftShader carries its own LLVM, so Mesa's drivers and the LLVM and z3 they link are

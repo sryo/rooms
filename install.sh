@@ -44,10 +44,11 @@ if [[ "${ROOMS_REBUILD:-}" != "1" ]] && container image inspect "$IMAGE" >/dev/n
   echo "$IMAGE already built — skipping (ROOMS_REBUILD=1 rebuilds it)."
 else
   echo "Building $IMAGE (a few minutes)..."
-  # The builder is a VM holding 2 GB while it runs, so it stops even when the build fails.
+  # The builder is a VM holding 2 GB while it runs, and its disk keeps every build's layers, so it
+  # goes even when the build fails.
   build=0
   (cd "$ROOMS_DIR" && container build --no-cache -t "$IMAGE" -f image/Dockerfile .) || build=$?
-  container builder stop || true
+  container builder delete --force || true
   [[ "$build" == "0" ]] || { echo "Image build failed. Re-run with: ROOMS_REBUILD=1 bash $ROOMS_DIR/install.sh" >&2; exit "$build"; }
 fi
 

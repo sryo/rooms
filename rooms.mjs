@@ -39,7 +39,7 @@ const HOUR = 3600000, DAY = 24 * HOUR;
 const UPDATE_QUIET_MS = HOUR;
 // down: how long a clean Browser.close may take, and each of the stop and the kill after it.
 const CLOSE_MS = 15000, STOP_MS = 40000;
-// A watched room with no idle setting stops after this long unused; idle=off keeps it up.
+// A room with no idle setting stops after this long unused; idle=off keeps it up.
 const DEFAULT_IDLE = "1h";
 function chromeFlags(flags) {
   if (!Array.isArray(flags) || flags.length > 8) fail("bad_flag", "pass up to eight Chromium flags");
@@ -194,8 +194,15 @@ export function appleContainer(bin = containerBin()) {
     },
     tag: (from, to) => spawnSync(bin, ["image", "tag", from, to], { stdio: "ignore", timeout: 120000 }).status === 0,
     removeImage: (tag) => spawnSync(bin, ["image", "delete", tag], { stdio: "ignore", timeout: 120000 }),
-    // The builder is a VM holding 2 GB while it runs.
-    builderStop: () => spawnSync(bin, ["builder", "stop"], { stdio: "ignore", timeout: 120000 }),
+    // The builder is a VM holding 2 GB while it runs, and its disk keeps every build's layers (about 1.2 GB each).
+    builderDelete: () => spawnSync(bin, ["builder", "delete", "--force"], { stdio: "ignore", timeout: 120000 }),
+    // Without the flag it asks on a terminal whether to install a kernel.
+    start: () => spawnSync(bin, ["system", "start", "--disable-kernel-install"], { stdio: "ignore", timeout: 120000 }).status === 0,
+    // The newest Chromium the image's own package index offers, or null when it can't say.
+    newestChromium(image) {
+      const r = spawnSync(bin, ["run", "--rm", "--user", "root", "--entrypoint", "sh", image, "-c", "apt-get update -qq && apt-cache policy chromium"], { encoding: "utf8", timeout: 120000 });
+      return r.status === 0 ? r.stdout.match(/Candidate:\s*(\d+(?:\.\d+){3})/)?.[1] ?? null : null;
+    },
     // The container's runtime helper is a launchd job (label as seen on container 1.6.1) that exits
     // when the container stops, however it stops.
     helperPid(cname) {
@@ -329,6 +336,7 @@ export function createRooms({
   const file = join(home, "rooms.json");
   const containerName = (name) => `rooms-${name}`;
   const heartbeatFailures = new Map();
+  let serviceDown = false; // the user was told the runtime's service can't be started
   // The tabs each room's guard, or its kernel, last said it had ended, for a room too far gone to ask at down.
   const guardEnded = new Map();
   async function endedTabs(name) {
@@ -457,12 +465,36 @@ export function createRooms({
     for (let p = portBase; p < portBase + 100; p++) if (!used.has(p)) return p;
     fail("no_port", `ports ${portBase}-${portBase + 99} are all assigned`);
   }
-  function containers() {
-    const r = runtime.exec(["list", "--all", "--format", "json"]);
+  // The runtime's service doesn't come back after a reboot. Only up and the watcher pass start.
+  function containers({ start = false } = {}) {
+    const list = () => runtime.exec(["list", "--all", "--format", "json"]);
+    let r = list();
+    if (start && r.code !== 0 && /container system start/.test(r.stderr) && runtime.start?.()) r = list();
     if (r.code !== 0) fail("runtime_error", `container list: ${r.stderr.trim()}`);
     const rows = JSON.parse(r.stdout || "[]");
     // `container list --format json` rows: {configuration: {id}, status: {state: "running"|"stopped"}} (seen on 1.6.1).
     return new Map(rows.map((c) => [c.configuration?.id ?? c.id, String(c.status?.state ?? c.status ?? "").toLowerCase()]));
+  }
+  const idleLimit = (room) => idleMs(room.idle ?? DEFAULT_IDLE);
+  // How long since a client last used an up room; undefined when it can't say.
+  async function idleFor(name) {
+    try {
+      const res = await fetch(`${endpoint(name)}/rooms/activity`, { signal: AbortSignal.timeout(3000) });
+      const idle = res.ok ? (await res.json()).idleMs : undefined;
+      return Number.isFinite(idle) ? idle : undefined;
+    } catch {}
+  }
+  // Who has one of the room's tabs in the viewer: neither an idle stop nor an image change may interrupt them.
+  function heldBy(name) {
+    const dir = join(controlDir(name), "viewing");
+    try {
+      for (const file of readdirSync(dir)) {
+        if (!file.endsWith(".json")) continue;
+        const pid = readJson(join(dir, file))?.pid;
+        if (!Number.isInteger(pid) || pid <= 0) return "unknown";
+        if (alive(pid)) return "user";
+      }
+    } catch (e) { if (e.code !== "ENOENT") return "unknown"; }
   }
   const endpoint = (name) => { const r = get(name); return `http://${r.cdp.host}:${r.cdp.port}/${r.cdp.token}`; };
   async function probe(name) {
@@ -478,7 +510,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
     if (!existsSync(room.profile)) fail("profile_missing", `${room.profile} is gone; restore it, or rooms init a new room (it starts signed out)`);
     if (!runtime.available()) fail("runtime_missing", "Apple's `container` CLI isn't installed or isn't running (brew install container; container system start)");
     const cname = containerName(name);
-    const listed = containers(), state = listed.get(cname);
+    const listed = containers({ start: true }), state = listed.get(cname);
     if (state === "running") fail("profile_in_use", `${cname} is already running on ${room.profile}`);
     // A room holds the memory it has touched until it stops (the VM gives none back), so a new one
     // is refused rather than let the rooms together crowd out the Mac.
@@ -604,6 +636,11 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       const lock = await acquireFileLock(join(controlDir(name), "up.lock.sqlite"));
       if (!lock) fail("room_busy", `another rooms up is starting ${name}; wait for it`);
       try { return await startRoom(name, opts); }
+      catch (e) {
+        if (e.code !== "no_memory") throw e;
+        await this.stopIdle().catch(() => {});
+        return await startRoom(name, opts);
+      }
       finally { lock.release(); }
     },
 
@@ -655,15 +692,22 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       return { name, state: "down", ...(grew && { grew }) };
     },
 
-    async heartbeat(name, { after = 3 } = {}) {
+    // start: the watcher just began, so a room that is down comes up, unless it was stopped on purpose.
+    async heartbeat(name, { after = 3, start = false } = {}) {
       const room = get(name);
       if (!Number.isInteger(after) || after < 1) fail("bad_args", "heartbeat after must be a positive integer");
-      if (!runtime.available()) fail("runtime_missing", "Apple's `container` CLI isn't available");
-      if (containers().get(containerName(name)) !== "running") {
+      let listed;
+      try { listed = containers({ start: true }); serviceDown = false; }
+      catch (e) {
+        if (!serviceDown) notify?.("rooms", `Apple's container service isn't running and ${name}'s watcher can't start it, so rooms stay down. It keeps trying; by hand: container system start`);
+        serviceDown = true;
+        throw e;
+      }
+      if (listed.get(containerName(name)) !== "running") {
         heartbeatFailures.delete(name);
         const pending = readJson(restartFile(name));
-        if (!pending) return { name, state: "down", failures: 0 };
-        if (now() < Date.parse(pending.retryAt)) return { name, state: "restart_failed", retryAt: pending.retryAt, error: pending.error, remedy: remedies.restart_failed(name) };
+        if (!pending && !(start && !existsSync(stopFile(name)))) return { name, state: "down", failures: 0 };
+        if (pending && now() < Date.parse(pending.retryAt)) return { name, state: "restart_failed", retryAt: pending.retryAt, error: pending.error, remedy: remedies.restart_failed(name) };
         return this.restart(name, pending);
       }
       let v;
@@ -674,30 +718,14 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
         const up = { name, state: "up", browser: v.Browser, failures: 0 };
         const target = runtime.imageInfo?.(image)?.digest, runs = target && runtime.containerImage?.(containerName(name));
         const update = runs && runs !== target && readJson(updateFile(name))?.skip !== target;
-        const limit = idleMs(room.idle ?? DEFAULT_IDLE);
+        const limit = idleLimit(room);
         if (!update && !limit) return up;
-        let idle;
-        try {
-          const res = await fetch(`${endpoint(name)}/rooms/activity`, { signal: AbortSignal.timeout(3000) });
-          if (res.ok) idle = (await res.json()).idleMs;
-        } catch { return up; }
-        if (!Number.isFinite(idle)) return up;
-        const move = update && idle > UPDATE_QUIET_MS;
-        if (!move && (!limit || idle <= limit)) return up;
-        // Neither an idle stop nor an image change may interrupt a viewer.
-        const dir = join(controlDir(name), "viewing");
-        try {
-          for (const file of readdirSync(dir)) {
-            if (!file.endsWith(".json")) continue;
-            const pid = readJson(join(dir, file))?.pid;
-            if (!Number.isInteger(pid) || pid <= 0) return { ...up, heldBy: "unknown" };
-            if (alive(pid)) return { ...up, heldBy: "user" };
-          }
-        } catch (e) { if (e.code !== "ENOENT") return { ...up, heldBy: "unknown" }; }
+        const idle = await idleFor(name), move = update && idle > UPDATE_QUIET_MS;
+        if (!move && !(limit && idle > limit)) return up;
+        const holder = heldBy(name);
+        if (holder) return { ...up, heldBy: holder };
         if (move) return this.moveToImage(name, target);
-        await this.down(name);
-        logEvent(name, "idle-down", { idleMs: idle });
-        return { name, state: "stopped_idle", idleMs: idle };
+        return this.idleDown(name, idle);
       }
       const failures = (heartbeatFailures.get(name) || 0) + 1;
       heartbeatFailures.set(name, failures);
@@ -705,6 +733,25 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       logEvent(name, "crashed", { failures });
       await this.down(name);
       return this.restart(name, null);
+    },
+
+    async idleDown(name, idle) {
+      await this.down(name);
+      logEvent(name, "idle-down", { idleMs: idle });
+      return { name, state: "stopped_idle", idleMs: idle };
+    },
+    // Stops the up rooms no watcher of their own looks after, once unused past their idle limit.
+    async stopIdle() {
+      const listed = containers(), stopped = [];
+      let failed;
+      for (const [name, room] of Object.entries(load().rooms)) {
+        if (listed.get(containerName(name)) !== "running" || alive(readJson(watcherFile(name))?.pid)) continue;
+        const limit = idleLimit(room), idle = limit ? await idleFor(name) : 0;
+        if (!(idle > limit) || heldBy(name)) continue;
+        try { stopped.push(await this.idleDown(name, idle)); } catch (e) { failed = e; }
+      }
+      if (failed) throw failed;
+      return stopped;
     },
 
     // Moves a room onto the image's current build behind a checkpoint. If it doesn't come up, or a
@@ -739,7 +786,7 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       return { name, state: "rolled_back", problem, checkpoint: id };
     },
 
-    // Builds the image again at most once a day, and makes the build the image only if its Chromium
+    // Builds the image again at most once a day, unless Debian has no newer Chromium than the image, and makes the build the image only if its Chromium
     // is newer or rooms' image files changed (never for an older Chromium); the build it replaces is
     // kept as :previous. Rooms then move over on their own.
     async update({ force = false } = {}) {
@@ -749,9 +796,16 @@ async function startRoom(name, { timeoutMs = 60000, image: override } = {}) {
       if (!lock) return { state: "busy" };
       const record = (x) => writeFileSync(updateState, JSON.stringify({ ...st, checkedAt: new Date(now()).toISOString(), ...x }) + "\n", { mode: 0o600 });
       try {
+        if (!force && st.recipe === recipe() && runtime.imageInfo?.(image)) {
+          const has = chromiumOf(image), newest = runtime.newestChromium?.(image);
+          if (version(newest) && version(has) && !newer(version(newest), version(has))) {
+            record({ failing: null });
+            return { state: "current", version: has };
+          }
+        }
         const candidate = imageTag("candidate");
         let r;
-        try { r = runtime.build(candidate, buildContext); } finally { runtime.builderStop?.(); }
+        try { r = runtime.build(candidate, buildContext); } finally { runtime.builderDelete?.(); }
         if (r.code !== 0) {
           const error = r.stderr.trim().split("\n").at(-1) || "build failed";
           if (!st.failing) notify?.("rooms", `couldn't build a new room image: ${error}. Rooms keep the one they have; rooms update tries again`);
@@ -1085,7 +1139,7 @@ const USAGE = `usage: rooms init <name> | up <name> | down <name>
        rooms check <name>                    which sites are still signed in (exit 1 if any isn't)
        rooms set <name> memory=4G grow=6G|off idle=30m|off device=phone|desktop size=1280x800   used from the next up;
                                              grow: a room that ran out of memory starts 1G larger, up to that much;
-                                             idle stops a watched room nothing has used for that long (default 1h,
+                                             idle stops a room nothing has used for that long (default 1h,
                                              off keeps it up); its tabs come back
        rooms snapshot save|list|restore|delete <name> [<id>]   a stopped room's profile
        rooms autostart <name> on|off         start it at login; restart it if its browser stops answering, and
@@ -1098,6 +1152,20 @@ const USAGE = `usage: rooms init <name> | up <name> | down <name>
        rooms flags set <name> <flag>... | flags list <name>   custom Chromium flags instead of a device
 Output is JSON when piped or with --json. Older names still work: list, doctor, checkpoint(s),
 restore, prune, watch, view --signin.`;
+// Tells, once per look, whether the code on disk is newer than what this process started with, has
+// held still since the last look, and runs.
+export function newCode(dir = dirname(fileURLToPath(import.meta.url))) {
+  const stamp = () => readdirSync(dir).filter((f) => f.endsWith(".mjs")).map((f) => `${f}:${lstatSync(join(dir, f)).mtimeMs}`).join();
+  const loaded = stamp();
+  let seen = loaded;
+  return () => {
+    let at;
+    try { at = stamp(); } catch { return false; } // a pull is replacing files
+    const settled = at !== loaded && at === seen;
+    seen = at;
+    return settled && spawnSync(process.execPath, [join(dir, "rooms.mjs"), "help"], { stdio: "ignore", timeout: 10000 }).status === 0;
+  };
+}
 const opt = (argv, f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
 export async function main(argv, rooms = createRooms({ awake: macAwake, excludeFromBackup: timeMachineExclude, notify: macNotify, appearance: macAppearance }), out = console.log, {
   tty = process.stdout.isTTY,
@@ -1229,24 +1297,28 @@ export async function main(argv, rooms = createRooms({ awake: macAwake, excludeF
       case "watch": {
         const claim = await rooms.claimWatch(name);
         if (!claim.claimed) { print({ name, state: "watched", by: claim.pid }); return 0; }
-        if (argv.includes("--start")) {
-          const d = await rooms.doctor(name);
-          if (d.code === "room_down" && !d.stopRequested) await rooms.up(name);
-        }
+        let start = argv.includes("--start");
+        const changed = start ? newCode() : () => false;
         let stopped = false, last = null;
         const stop = () => { stopped = true; };
         process.once("SIGINT", stop); process.once("SIGTERM", stop);
         try {
           while (!stopped) {
-            try {
-              const u = await rooms.update();
-              if (u.state === "promoted" || u.state === "build_failed") print(u);
-            } catch (e) { print({ name, state: "error", code: e.code ?? "update_failed", error: e.message, remedy: remedyFor({ code: "update_failed", ...e }, name) }); }
-            try {
-              const r = await rooms.heartbeat(name);
-              if (r.state !== last || r.state === "restarted") print(r);
-              last = r.state;
-            } catch (e) { print({ name, state: "error", code: e.code ?? "watch_failed", error: e.message, remedy: remedyFor({ code: "watch_failed", ...e }, name) }); last = "error"; }
+            const beat = async (code, f) => {
+              try { return await f(); }
+              catch (e) { print({ name, state: "error", code: e.code ?? code, error: e.message, remedy: remedyFor({ code, ...e }, name) }); }
+            };
+            const r = await beat("watch_failed", () => rooms.heartbeat(name, { start }));
+            if (r && (r.state !== last || r.state === "restarted")) print(r);
+            last = r?.state ?? "error";
+            if (r) {
+              start = false;
+              for (const x of (await beat("watch_failed", () => rooms.stopIdle())) ?? []) print(x);
+              const u = await beat("update_failed", () => rooms.update());
+              if (u?.state === "promoted" || u?.state === "build_failed") print(u);
+            }
+            // launchd starts the watcher again, on the new code.
+            if (last !== "unhealthy" && changed()) { print({ name, state: "reloading" }); return 0; }
             if (!stopped) await new Promise((resolve) => {
               const done = () => { clearTimeout(timer); process.off("SIGINT", done); process.off("SIGTERM", done); resolve(); };
               const timer = setTimeout(done, 30000);
